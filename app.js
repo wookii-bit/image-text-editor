@@ -7,41 +7,70 @@ const hex = a => '#' + a.map(v => Math.max(0, Math.min(255, v)).toString(16).pad
 
 function render() {
   ctx.drawImage(org, 0, 0);
-  for (const s of order) s.heal ? Engine.heal(ctx, octx, s.heal) : Engine.apply(ctx, s.an, s.edit, c.width, c.height);
+  for (const s of order) s.heal ? s.heal.segs.forEach(q => q.edit && Engine.match(ctx, s.heal, q.an, q.edit, c.width, c.height)) : Engine.apply(ctx, s.an, s.edit, c.width, c.height);
   $('reset').disabled = $('save').disabled = $('copy').disabled = $('cmp').disabled = !order.length; $('undo').disabled = !order.length && !trash;
 }
 async function getWorker() {
-  if (!worker) worker = Tesseract.createWorker('eng', 1, { workerPath: 'vendor/worker.min.js', corePath: 'vendor', langPath: 'vendor' });
+  if (!worker) worker = Tesseract.createWorker('eng', 1, { workerPath: 'vendor/worker.min.js', corePath: 'vendor', langPath: 'vendor' }).catch(e => { worker = null; throw e; });
   return worker;
 }
 async function open(src, label) {
   const my = ++ticket; name = label.replace(/\.[^.]+$/, '');
-  const k = Math.min(1, 4000 / Math.max(src.width, src.height));
+  const k = Math.min(1, (matchMedia('(pointer:coarse)').matches ? 2400 : 4000) / Math.max(src.width, src.height));
   c.width = org.width = Math.round(src.width * k); c.height = org.height = Math.round(src.height * k);
   octx.fillStyle = '#fff'; octx.fillRect(0, 0, org.width, org.height); octx.drawImage(src, 0, 0, org.width, org.height);
   segs = []; order = []; copyNo = 0; $('copies').replaceChildren(); $('copies').hidden = true; fixing(false); pick(null); $('drop').hidden = true; $('view').hidden = $('bar').hidden = $('tools').hidden = false; trash = null; zoom(1); render(); hits();
-  say('글자를 찾는 중입니다…');
+  say(worker ? '글자를 찾는 중입니다…' : '글자 찾는 도구를 준비하는 중입니다… (처음 한 번만)');
   try {
-    const w = await getWorker(), z = Math.max(1, Math.min(3, 1800 / org.width)), t = document.createElement('canvas');
-    t.width = org.width * z; t.height = org.height * z; const x = t.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(org, 0, 0, t.width, t.height);
-    await w.setParameters({ tessedit_pageseg_mode: '11' });
-    const words = [];
-    const raw = x.getImageData(0, 0, t.width, t.height);
-    for (const mode of [0, 1, -1]) { // 그대로 한 번, 주변보다 밝은 글자 · 어두운 글자로 한 번씩 더 찾는다
-      if (mode) x.putImageData(isolate(raw, mode, Math.round(22 * z)), 0, 0);
-      const { data } = await w.recognize(t, {}, { blocks: true }); if (my !== ticket) return;
-      for (const b of data.blocks || []) for (const p of b.paragraphs) for (const l of p.lines) for (const q of l.words) {
-        if (q.confidence <= 35 || !/[A-Za-z0-9]/.test(q.text)) continue;
-        const n = { text: q.text, c: q.confidence, x: q.bbox.x0 / z, y: q.bbox.y0 / z, r: q.bbox.x1 / z, b: q.bbox.y1 / z };
-        const dup = words.filter(o => Math.min(o.r, n.r) > Math.max(o.x, n.x) && Math.min(o.b, n.b) > Math.max(o.y, n.y));
-        const dw = dup.reduce((v, o) => v + o.r - o.x, 0), nw = n.r - n.x; // 첫 글자를 빠뜨린 짧은 판독이 온전한 판독을 밀어내지 않게
-        if (dup.length && (nw < dw * .97 || (nw < dw * 1.05 && dup.some(o => o.c >= n.c)))) continue;
-        for (const o of dup) words.splice(words.indexOf(o), 1); words.push(n);
-      }
-    }
-    segs = join(words); hits();
+    const w = await getWorker(); await w.setParameters({ tessedit_pageseg_mode: '11' }); if (my !== ticket) return; say('글자를 찾는 중입니다…');
+    let got = await read(w, 0, my); if (my !== ticket) return;
+    const show = () => { const own = segs.filter(s => s.own || s.edit); segs = [...got.filter(g => !own.some(o => over(o.box, g.box))), ...own]; hits(); };
+    show(); const d = pageTilt(); // 비스듬한 글자: 기울기를 재서 바로 세운 뒤 한 번 더 읽는다
+    if (Math.abs(d) >= 5) { say('기울어진 글자를 확인하는 중입니다…'); const g = await read(w, d, my); if (my !== ticket) return; if (sum(g) > sum(got)) got = g; }
+    show();
     say(segs.length ? '' : '글자를 찾지 못했습니다. 「글자 직접 지정」을 누르고 글자 둘레를 끌어 주세요.');
   } catch (e) { console.error(e); say('글자를 자동으로 찾지 못했습니다. 「글자 직접 지정」으로 글자 둘레를 끌어 주세요.'); }
+}
+const over = (a, b) => Math.min(a.x + a.w, b.x + b.w) > Math.max(a.x, b.x) + 2 && Math.min(a.y + a.h, b.y + b.h) > Math.max(a.y, b.y) + Math.min(a.h, b.h) * .4;
+const sum = g => g.reduce((v, s) => v + s.pt, 0);
+function pageTilt() {
+  const k = Math.min(1, 700 / Math.max(org.width, org.height)), t = document.createElement('canvas'); t.width = Math.round(org.width * k); t.height = Math.round(org.height * k);
+  const x = t.getContext('2d', { willReadFrequently: true }); x.imageSmoothingQuality = 'high'; x.drawImage(org, 0, 0, t.width, t.height); const raw = x.getImageData(0, 0, t.width, t.height); let best = 0, top = 0;
+  for (const m of [1, -1]) {
+    const d = isolate(raw, m, 16).data, pts = []; for (let i = 0; i < t.width * t.height; i++) if (d[i * 4] < 100) pts.push([i % t.width, i / t.width | 0]);
+    if (pts.length < 150) continue; const step = Math.ceil(pts.length / 15000), q = pts.filter((_, i) => i % step === 0), a = Engine.tiltOf(q, 0, 45);
+    const h = new Map(); for (const [u, v] of q) { const r = Math.round(v * Math.cos(a) - u * Math.sin(a)); h.set(r, (h.get(r) || 0) + 1); } let e = 0; for (const v of h.values()) e += v * v; e /= q.length ** 2;
+    if (e > top) { top = e; best = a; }
+  }
+  return best * 180 / Math.PI;
+}
+async function read(w, deg, my) {
+  const zz = Math.min(3, Math.max(1, 1800 / org.width), 2800 / Math.max(org.width, org.height)), a = deg * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a), t = document.createElement('canvas');
+  t.width = Math.ceil((org.width * Math.abs(ca) + org.height * Math.abs(sa)) * zz); t.height = Math.ceil((org.height * Math.abs(ca) + org.width * Math.abs(sa)) * zz);
+  const x = t.getContext('2d', { willReadFrequently: true }); x.imageSmoothingQuality = 'high';
+  if (deg) { const p = octx.getImageData(0, 0, 1, 1).data; x.fillStyle = `rgb(${p[0]},${p[1]},${p[2]})`; x.fillRect(0, 0, t.width, t.height); }
+  x.setTransform(ca * zz, -sa * zz, sa * zz, ca * zz, t.width / 2 - (ca * org.width / 2 + sa * org.height / 2) * zz, t.height / 2 - (ca * org.height / 2 - sa * org.width / 2) * zz);
+  x.drawImage(org, 0, 0); x.setTransform(1, 0, 0, 1, 0, 0);
+  const words = [], raw = x.getImageData(0, 0, t.width, t.height);
+  for (const mode of [0, 1, -1]) { // 그대로 한 번, 주변보다 밝은 글자 · 어두운 글자로 한 번씩 더 찾는다
+    if (mode) x.putImageData(isolate(raw, mode, Math.round(22 * zz)), 0, 0);
+    const { data } = await w.recognize(t, {}, { blocks: true }); if (my !== ticket) return [];
+    for (const b of data.blocks || []) for (const p of b.paragraphs) for (const l of p.lines) for (const q of l.words) {
+      if (q.confidence <= 35 || !/[A-Za-z0-9]/.test(q.text)) continue;
+      const n = { text: q.text, c: q.confidence, x: q.bbox.x0 / zz, y: q.bbox.y0 / zz, r: q.bbox.x1 / zz, b: q.bbox.y1 / zz };
+      const dup = words.filter(o => Math.min(o.r, n.r) > Math.max(o.x, n.x) && Math.min(o.b, n.b) > Math.max(o.y, n.y));
+      const dw = dup.reduce((v, o) => v + o.r - o.x, 0), nw = n.r - n.x; // 첫 글자를 빠뜨린 짧은 판독이 온전한 판독을 밀어내지 않게
+      if (dup.length && (nw < dw * .97 || (nw < dw * 1.05 && dup.some(o => o.c >= n.c)))) continue;
+      for (const o of dup) words.splice(words.indexOf(o), 1); words.push(n);
+    }
+  }
+  const out = join(words); if (!deg) return out;
+  const cx = t.width / zz / 2, cy = t.height / zz / 2; // 돌린 자리를 원래 이미지 자리로
+  for (const s of out) {
+    const q = s.box, P = [[q.x, q.y], [q.x + q.w, q.y], [q.x, q.y + q.h], [q.x + q.w, q.y + q.h]].map(([u, v]) => [(u - cx) * ca - (v - cy) * sa + org.width / 2, (u - cx) * sa + (v - cy) * ca + org.height / 2]);
+    const X = P.map(p => p[0]), Y = P.map(p => p[1]); s.box = { x: Math.min(...X), y: Math.min(...Y), w: Math.max(...X) - Math.min(...X), h: Math.max(...Y) - Math.min(...Y), ang: a };
+  }
+  return out;
 }
 // 주변 평균보다 뚜렷하게 밝거나(1) 어두운(-1) 점만 검게 남긴다
 function isolate(img, mode, R) {
@@ -73,10 +102,11 @@ function isolate(img, mode, R) {
 function join(ws) {
   ws.sort((a, b) => a.x - b.x); const out = [];
   for (const w of ws) {
-    const h = w.b - w.y, s = out.find(s => { const H = Math.max(h, s.b - s.y), ov = Math.min(s.b, w.b) - Math.max(s.y, w.y); return ov > .5 * Math.min(h, s.b - s.y) && w.x - s.r < H * .9 && w.x - s.r > -H * .3; });
-    if (s) { s.text += ' ' + w.text; s.r = Math.max(s.r, w.r); s.y = Math.min(s.y, w.y); s.b = Math.max(s.b, w.b); } else out.push({ ...w });
+    const h = w.b - w.y, pt = w.c > 60 ? w.c * w.text.replace(/[^A-Za-z0-9]/g, '').length : 0;
+    const s = out.find(({ last: o }) => { const H = Math.max(h, o.b - o.y), ov = Math.min(o.b, w.b) - Math.max(o.y, w.y); return ov > .5 * Math.min(h, o.b - o.y) && w.x - o.r < H * .9 && w.x - o.r > -H * .3; });
+    if (s) { s.text += ' ' + w.text; s.pt += pt; s.r = Math.max(s.r, w.r); s.y = Math.min(s.y, w.y); s.b = Math.max(s.b, w.b); s.last = w; } else out.push({ ...w, pt, last: w });
   }
-  return out.map(s => ({ text: s.text, box: { x: s.x, y: s.y, w: s.r - s.x, h: s.b - s.y } })).sort((a, b) => a.box.y - b.box.y);
+  return out.map(s => ({ text: s.text.replace(/\bAl\b/g, 'AI'), pt: s.pt, box: { x: s.x, y: s.y, w: s.r - s.x, h: s.b - s.y } })).sort((a, b) => a.box.y - b.box.y);
 }
 function hits() {
   $('hits').replaceChildren(...segs.map(s => {
@@ -87,20 +117,20 @@ function hits() {
 }
 function pick(s) {
   cur = s; $('none').hidden = !!s; $('ed').hidden = !s; hits(); if (!s) return;
-  $('old').value = s.text; $('neu').value = s.edit ? s.edit.text : s.text; fine(); $('neu').focus(); $('neu').select();
+  $('old').value = s.text; $('neu').value = s.edit ? s.edit.text : s.text; fine(); if (matchMedia('(pointer:fine)').matches) { $('neu').focus(); $('neu').select(); }
 }
 function fine() {
-  const s = cur; $('fine').hidden = !s.edit; if (!s.edit) return;
+  const s = cur; $('match').textContent = ''; $('fine').hidden = !s.edit; if (!s.edit) return;
   $('font').replaceChildren(...s.an.fits.map(f => new Option(f.label, f.fam))); $('font').value = s.edit.fam;
   $('scale').value = s.edit.scale; $('track').value = s.edit.track; $('color').value = hex(s.edit.color);
   for (const b of $('align').children) b.classList.toggle('on', b.dataset.v === s.edit.align);
-  $('match').textContent = s.an.fits[0].err < .1 ? '원본과 거의 같은 글꼴을 찾았습니다.' : '똑같은 글꼴이 없어 가장 닮은 것으로 바꿨습니다. 글꼴을 바꿔 가며 맞춰 보세요.';
+  $('match').style.color = s.an.fits[0].err > .22 ? '#b42318' : ''; $('match').textContent = s.an.fits[0].err > .22 ? '글꼴이 잘 맞지 않습니다. 위의 「지금 글자」가 이미지와 똑같은지 보고, 다르면 고친 뒤 다시 「바꾸기」를 누르세요.' : s.an.fits[0].err < .13 ? '원본과 거의 같은 글꼴을 찾았습니다.' : '똑같은 글꼴이 없어 가장 닮은 것으로 바꿨습니다. 글꼴을 바꿔 가며 맞춰 보세요.';
 }
 $('ed').onsubmit = async ev => {
-  ev.preventDefault(); const s = cur, old = $('old').value.trim(), neu = $('neu').value.trim();
+  ev.preventDefault(); const flat = v => v.replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/[\u2013\u2014]/g, '-').trim(); const s = cur, my = ticket, old = flat($('old').value), neu = flat($('neu').value);
   if (!old) return say('지금 글자를 적어 주세요.');
-  if (/[^\x20-\x7e]/.test(neu)) return say('지금은 알파벳, 숫자, 기본 기호만 바꿀 수 있습니다.');
-  say('글꼴을 맞추는 중입니다…'); await ready; await new Promise(r => setTimeout(r, 30));
+  if (/[^\x20-\x7e]/.test(neu + old)) return say('영어와 숫자만 바꿀 수 있습니다. 한글은 아직 안 됩니다.');
+  say('글꼴을 맞추는 중입니다…'); await ready; await new Promise(r => setTimeout(r, 30)); if (s !== cur || my !== ticket) return say('');
   try {
     if (!s.an || s.an.old !== old) { s.an = Engine.analyze(octx, s.box, old, org.width, org.height); s.edit = null; }
     s.text = old;
@@ -124,7 +154,12 @@ function restore(state) { for (const s of segs) s.edit = null; order = state.map
 $('reset').onclick = () => { trash = snap(); restore([]); say('처음 이미지로 돌아왔습니다. 「되돌리기」를 누르면 취소됩니다.'); setTimeout(() => say(''), 3000); };
 $('off').onclick = () => pick(null);
 addEventListener('keydown', e => { if (e.key === 'Escape' && !$('compare').open) { if (fix) fixing(false); else if (drawing) $('add').click(); else pick(null); } });
-$('stage').addEventListener('click', e => { if (cur && !drawing && (e.target === c || e.target === $('stage') || e.target === $('view'))) pick(null); });
+$('stage').addEventListener('click', e => {
+  if (e.target === c && !drawing && !fix && matchMedia('(pointer:coarse)').matches) {
+    const p = at(e), k = c.width / c.getBoundingClientRect().width, near = segs.map(s => [Math.hypot(Math.max(s.box.x - p.x, 0, p.x - s.box.x - s.box.w), Math.max(s.box.y - p.y, 0, p.y - s.box.y - s.box.h)) / k, s]).sort((a, b) => a[0] - b[0])[0];
+    if (near && near[0] < 18 && near[1] !== cur) return pick(near[1]);
+  }
+  if (cur && !drawing && (e.target === c || e.target === $('stage') || e.target === $('view'))) pick(null); });
 $('home').onclick = () => { ticket++; say(''); fixing(false); pick(null); $('view').hidden = $('bar').hidden = $('tools').hidden = $('copies').hidden = true; $('drop').hidden = false; };
 // 확대 · 축소 (100% = 화면에 맞춘 크기)
 function zoom(k, ex, ey) {
@@ -138,7 +173,11 @@ $('view').addEventListener('wheel', e => { if (e.ctrlKey) { e.preventDefault(); 
 addEventListener('resize', () => { if (!$('view').hidden) zoom(z); });
 $('peek').onpointerdown = () => { ctx.drawImage(org, 0, 0); $('wrap').classList.add('clean'); };
 $('peek').onpointerup = $('peek').onpointerleave = () => { if ($('wrap').classList.contains('clean')) { $('wrap').classList.remove('clean'); render(); } };
-const down = (b, file) => { const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = file; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); };
+const down = async (b, file) => {
+  const f = new File([b], file, { type: 'image/png' });
+  if (matchMedia('(pointer:coarse)').matches && navigator.canShare && navigator.canShare({ files: [f] })) { try { return await navigator.share({ files: [f] }); } catch (e) { if (e.name === 'AbortError') return; } }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = file; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+};
 $('save').onclick = () => c.toBlob(b => down(b, name + '_바꿈.png'));
 // 사본: 지금 상태를 번호 붙인 파일로 내려받고, 아래에 남겨 언제든 그 상태로 돌아간다
 $('copy').onclick = () => {
@@ -157,19 +196,27 @@ function cz() { const p = panes[0], k = Math.min(p.clientWidth / c.width, p.clie
 $('cz').oninput = cz;
 panes.forEach((p, i) => p.addEventListener('scroll', () => { const q = panes[1 - i]; if (Math.abs(q.scrollLeft - p.scrollLeft) > 1 || Math.abs(q.scrollTop - p.scrollTop) > 1) { q.scrollLeft = p.scrollLeft; q.scrollTop = p.scrollTop; } }));
 $('cmp').onclick = () => { for (const [id, src] of [['ca', org], ['cb', c]]) { const t = $(id); t.width = c.width; t.height = c.height; t.getContext('2d').drawImage(src, 0, 0); } $('compare').classList.toggle('wide', c.width > c.height * 2); $('cz').value = 1; $('compare').showModal(); cz(); };
+$('cmps').onclick = () => {
+  const wide = c.width > c.height * 2, g = Math.round(Math.max(c.width, c.height) * .02) + 8, H = Math.round(Math.max(c.width, c.height) * .035) + 14, t = document.createElement('canvas'), x = t.getContext('2d');
+  t.width = wide ? c.width + g * 2 : c.width * 2 + g * 3; t.height = wide ? (c.height + H) * 2 + g * 2 : c.height + H + g * 2; x.fillStyle = '#fff'; x.fillRect(0, 0, t.width, t.height);
+  x.font = `bold ${H * .6}px "Malgun Gothic","Apple SD Gothic Neo",sans-serif`; x.fillStyle = '#1c1f24';
+  [['원본', org], ['바꾼 이미지', c]].forEach(([n, i], k) => { const X = wide ? g : g + k * (c.width + g), Y = wide ? g + k * (c.height + H) : g; x.fillText(n, X, Y + H * .65); x.drawImage(i, X, Y + H * .9); });
+  t.toBlob(b => down(b, name + '_비교.png'));
+};
 $('cmpx').onclick = () => $('compare').close();
 // 어색한 곳 다듬기
-let fix = false, mode = 'fill', tool = 'brush', pts = null;
+let fix = false, tool = 'brush', pts = null;
 const pc = $('paint'), pctx = pc.getContext('2d', { willReadFrequently: true });
-const HINT = { fill: '얼룩이나 남은 자국을 칠하면 둘레 배경색으로 메웁니다. 글자를 칠하면 글자도 지워집니다.', soft: '바꾼 글자가 주변보다 또렷하거나 경계가 도드라질 때 칠하세요. 여러 번 칠하면 더 부드러워집니다.', orig: '칠한 곳만 처음 이미지로 되돌립니다.' };
+const HINT = '바꾼 글자에서 어색한 곳을 칠하세요. 글자는 그대로 두고 색 · 굵기 · 선명도를 원본 글자에 맞추고, 남은 자국은 배경에 맞춰 정리합니다. 그래도 다르면 아래 막대로 맞추세요.';
 function fixing(on) {
   fix = on; drawing = false; $('wrap').classList.remove('draw'); $('wrap').classList.toggle('fixing', on); $('heal').hidden = !on; $('fix').classList.toggle('go', on); $('wrap').style.touchAction = on ? 'none' : 'manipulation';
-  if (on) { pick(null); $('none').hidden = true; pc.width = c.width; pc.height = c.height; seg(); }
+  if (on) { $('ds').value = $('dg').value = 0; pick(null); $('none').hidden = true; pc.width = c.width; pc.height = c.height; seg(); }
   else $('none').hidden = !!cur;
 }
-function seg() { for (const b of $('mode').children) b.classList.toggle('on', b.dataset.v === mode); for (const b of $('tool').children) b.classList.toggle('on', b.dataset.v === tool); $('hint').textContent = HINT[mode]; $('sizeBox').hidden = tool !== 'brush'; }
+function seg() { for (const b of $('tool').children) b.classList.toggle('on', b.dataset.v === tool); $('hint').textContent = HINT; $('sizeBox').hidden = tool !== 'brush'; }
 $('fix').onclick = () => { say(''); fixing(!fix); }; $('done').onclick = () => fixing(false);
-$('mode').onclick = e => { if (e.target.dataset.v) { mode = e.target.dataset.v; seg(); } }; $('tool').onclick = e => { if (e.target.dataset.v) { tool = e.target.dataset.v; seg(); } };
+$('tool').onclick = e => { if (e.target.dataset.v) { tool = e.target.dataset.v; seg(); } };
+for (const k of ['ds', 'dg']) $(k).oninput = e => { const o = order.at(-1); if (o && o.heal) { o.heal[k] = +e.target.value; render(); } };
 function stroke() {
   pctx.clearRect(0, 0, pc.width, pc.height); pctx.fillStyle = pctx.strokeStyle = '#ff6a1a'; const a = pts[0], z = pts.at(-1);
   if (tool === 'rect') return pctx.fillRect(Math.min(a.x, z.x), Math.min(a.y, z.y), Math.abs(a.x - z.x), Math.abs(a.y - z.y));
@@ -181,20 +228,22 @@ function commit() {
   pctx.clearRect(0, 0, W, H); if (r < 0) return;
   const m = Math.max(12, Math.round(Math.min(r - l, b - t) * .5)), x0 = Math.max(0, l - m), y0 = Math.max(0, t - m), w = Math.min(W, r + m + 1) - x0, h = Math.min(H, b + m + 1) - y0, mask = new Uint8Array(w * h);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) mask[y * w + x] = d[((y + y0) * W + x + x0) * 4 + 3] > 100 ? 1 : 0;
-  trash = null; order.push({ heal: { x0, y0, w, h, mask, mode } }); render();
+  const near = order.filter(s => s.edit && s.an.x0 < r + 40 && s.an.y0 <= b && s.an.x0 + s.an.w + c.width * .3 > l && s.an.y0 + s.an.h >= t);
+  if (!near.length) { say('바꾼 글자가 있는 곳을 칠해 주세요.'); return setTimeout(() => say(''), 2500); }
+  trash = null; order.push({ heal: { x0, y0, w, h, mask, segs: near, ds: +$('ds').value, dg: +$('dg').value } }); render(); say('원본에 맞췄습니다.'); setTimeout(() => say(''), 1500);
 }
 // 직접 지정
-$('add').onclick = () => { if (fix) fixing(false); drawing = !drawing; $('wrap').classList.toggle('draw', drawing); say(drawing ? '바꿀 글자 둘레를 끌어서 네모를 그리세요.' : ''); };
+$('add').onclick = () => { if (fix) fixing(false); drawing = !drawing; $('wrap').classList.toggle('draw', drawing); $('wrap').style.touchAction = drawing ? 'none' : 'manipulation'; say(drawing ? '바꿀 글자 둘레를 끌어서 네모를 그리세요.' : ''); };
 let st = null, rub = null;
 const at = e => { const r = c.getBoundingClientRect(); return { x: Math.max(0, Math.min(c.width, (e.clientX - r.left) * c.width / r.width)), y: Math.max(0, Math.min(c.height, (e.clientY - r.top) * c.height / r.height)) }; };
 $('wrap').style.touchAction = 'manipulation';
 $('wrap').onpointerdown = e => { if (fix) { e.preventDefault(); $('wrap').setPointerCapture(e.pointerId); pts = [at(e)]; return stroke(); } if (!drawing) return; e.preventDefault(); $('wrap').setPointerCapture(e.pointerId); st = at(e); rub = document.createElement('div'); rub.id = 'rub'; $('wrap').append(rub); };
 $('wrap').onpointermove = e => { if (pts) { pts.push(at(e)); return stroke(); } if (!st) return; const p = at(e); Object.assign(rub.style, { left: Math.min(p.x, st.x) / c.width * 100 + '%', top: Math.min(p.y, st.y) / c.height * 100 + '%', width: Math.abs(p.x - st.x) / c.width * 100 + '%', height: Math.abs(p.y - st.y) / c.height * 100 + '%' }); };
-$('wrap').onpointercancel = () => { pts = null; pctx.clearRect(0, 0, pc.width, pc.height); };
+$('wrap').onpointercancel = () => { pts = null; if (st) { st = null; rub.remove(); } pctx.clearRect(0, 0, pc.width, pc.height); };
 $('wrap').onpointerup = e => {
   if (pts) { pts = null; return commit(); }
-  if (!st) return; const p = at(e), b = { x: Math.min(p.x, st.x), y: Math.min(p.y, st.y), w: Math.abs(p.x - st.x), h: Math.abs(p.y - st.y) }; st = null; rub.remove(); drawing = false; $('wrap').classList.remove('draw'); say('');
-  if (b.w < 6 || b.h < 6) return; const s = { text: '', box: b }; segs.push(s); pick(s); say('「지금 글자」에 이미지에 적힌 글자를 그대로 적어 주세요.'); $('old').focus();
+  if (!st) return; const p = at(e), b = { x: Math.min(p.x, st.x), y: Math.min(p.y, st.y), w: Math.abs(p.x - st.x), h: Math.abs(p.y - st.y) }; st = null; rub.remove(); drawing = false; $('wrap').classList.remove('draw'); $('wrap').style.touchAction = 'manipulation'; say('');
+  if (b.w < 6 || b.h < 6) return; const s = { text: '', box: b, own: true }; segs.push(s); pick(s); say('「지금 글자」에 이미지에 적힌 글자를 그대로 적어 주세요.'); $('old').focus();
 };
 // 열기
 const load = async f => { if (!f) return; try { await open(await createImageBitmap(f), f.name || 'image'); } catch (e) { console.error(e); say('이 파일은 이미지로 열 수 없습니다.'); } };
@@ -206,3 +255,4 @@ for (const [f, label] of [['menu', '메뉴판'], ['poster', '포스터'], ['butt
   const b = document.createElement('button'); b.type = 'button'; b.textContent = label; b.style.margin = '4px';
   b.onclick = async () => load(new File([await (await fetch(`samples/${f}.png`)).blob()], f + '.png')); $('samples').append(b);
 }
+if (/KAKAOTALK|Instagram|FBAN|FBAV|NAVER\(inapp|Line\//i.test(navigator.userAgent)) $('inapp').hidden = false;

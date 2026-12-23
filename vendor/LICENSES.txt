@@ -404,3 +404,6 @@
    See the License for the specific language governing permissions and
    limitations under the License.
 
+
+===== eng.traineddata (Tesseract English data) =====
+Distributed via npm @tesseract.js-data/eng (package license: MIT). Source: https://github.com/tesseract-ocr/tessdata_best
