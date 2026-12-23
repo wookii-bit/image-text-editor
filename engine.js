@@ -96,7 +96,11 @@
     for (let k = 0; k < 6000 && pts.length < 420; k++) { const x = bx0 - g + (k * 7919 % (bw + 2 * g)), y = by0 - g + (k * 104729 % (bh + 2 * g)); if (x >= X0 && y >= Y0 && x < X1 && y < Y1 && !inBox(x, y)) pts.push([x, y]); }
     if (pts.length < 80) return null;
     const far = (a, b) => Math.abs(d[a] - d[b]) + Math.abs(d[a + 1] - d[b + 1]) + Math.abs(d[a + 2] - d[b + 2]) > 36;
-    const flat = [0, 1, 2].map(c => med(pts.map(([x, y]) => d[at(x, y) + c]))), odd = pts.filter(([x, y]) => { const a = at(x, y); return Math.abs(d[a] - flat[0]) + Math.abs(d[a + 1] - flat[1]) + Math.abs(d[a + 2] - flat[2]) > 36; });
+    // 부드럽게 변하는 색은 무늬가 아니다: 매끈한 면을 맞춰 보고 거기서 벗어난 점만 무늬로 센다
+    const base = (x, y) => { const u = (x - x0) / w - .5, v = (y - y0) / h - .5; return [1, u, v, u * v, u * u, v * v]; }; let co;
+    for (const lim of [1e9, 120, 60]) { const A = Array.from({ length: 6 }, (_, r) => Array.from({ length: 6 }, (_, c) => r === c ? 1e-6 : 0)), B = [0, 1, 2].map(() => new Array(6).fill(0)), keep = lim > 1e8 ? pts : pts.filter(([x, y]) => off(x, y, d, at(x, y)) < lim); if (keep.length < pts.length * .5) break; for (const [x, y] of keep) { const q = base(x, y), i = at(x, y); for (let r = 0; r < 6; r++) { for (let c = 0; c < 6; c++) A[r][c] += q[r] * q[c]; for (let c = 0; c < 3; c++) B[c][r] += q[r] * d[i + c]; } } co = B.map(t => solve(A, t)); }
+    function off(x, y, D, i) { const q = base(x, y); let s = 0; for (let c = 0; c < 3; c++) s += Math.abs(D[i + c] - q.reduce((t, v, r) => t + v * co[c][r], 0)); return s; }
+    const odd = pts.filter(([x, y]) => off(x, y, d, at(x, y)) > 36);
     if (odd.length < pts.length * .03 || odd.length < 8) return null;
     // 무늬가 있는 점을 먼저 견주어 아닌 자리는 빨리 버린다
     const set = [...odd.slice(0, 90), ...pts.filter(p => !odd.includes(p)).slice(0, 180)], m0 = Math.min(90, odd.length), got = [], test = (dx, dy) => {
@@ -109,7 +113,8 @@
       const i = (y * w + x) * 3 + c, gx = x + x0, gy = y + y0; if (!inBox(gx, gy)) { out[i] = d[at(gx, gy) + c]; continue; }
       const v = []; for (const [, dx, dy] of use) { const X = gx + dx, Y = gy + dy; if (X >= X0 && Y >= Y0 && X < X1 && Y < Y1 && !inBox(X, Y)) v.push(d[at(X, Y) + c]); } if (!v.length) return null; out[i] = med(v);
     }
-    return out;
+    let bad = 0, all = 0; for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) if (inBox(x + x0, y + y0)) { all++; if (off(x + x0, y + y0, out, (y * w + x) * 3) > 36) bad++; }
+    return bad / all > odd.length / pts.length * 1.6 + .04 ? null : out;
   }
   // 잘못 읽기 쉬운 글자: 하나 빼 보기 · 비슷한 모양으로 바꿔 보기
   const TWIN = { l: 'I1i', I: 'l1', 1: 'lI', i: 'lj', j: 'i', O: '0Q', 0: 'O', S: '5', 5: 'S', 8: 'B', B: '8', f: 'Tt', T: 'fF', t: 'fl', c: 'e', e: 'c', Y: 'V', V: 'Y', Z: '2', 2: 'Z', G: '6', 6: 'G', u: 'n', n: 'u', ',': '.', '.': ',' };
