@@ -8,33 +8,49 @@ const hex = a => '#' + a.map(v => Math.max(0, Math.min(255, v)).toString(16).pad
 function render() {
   ctx.drawImage(org, 0, 0);
   for (const s of order) s.heal ? s.heal.segs.forEach(q => q.edit && Engine.match(ctx, s.heal, q.an, q.edit, c.width, c.height)) : Engine.apply(ctx, s.an, s.edit, c.width, c.height);
-  $('reset').disabled = $('save').disabled = $('copy').disabled = $('cmp').disabled = !order.length; $('undo').disabled = !order.length && !trash;
+  $('reset').disabled = $('save').disabled = $('copy').disabled = $('cmp').disabled = !order.length; $('level').disabled = !!order.length; $('undo').disabled = !order.length && !trash;
 }
 async function getWorker() {
   if (!worker) worker = Tesseract.createWorker('eng', 1, { workerPath: 'vendor/worker.min.js', corePath: 'vendor', langPath: 'vendor' }).catch(e => { worker = null; throw e; });
   return worker;
 }
-async function open(src, label) {
+// 기운 이미지를 똑바로 세운다. 잘리는 곳 없이 넓혀 돌리고, 늘어난 가장자리는 바탕색으로 채운 뒤 빈 만큼 다시 줄인다
+function level(src, W, H, deg) {
+  const e = octx.getImageData(0, 0, W, H).data, ch = [[], [], []]; for (let i = 0; i < 400; i++) { const f = i / 400, P = [[f * W, 0], [f * W, H - 1], [0, f * H], [W - 1, f * H]][i % 4], j = ((P[1] | 0) * W + (P[0] | 0)) * 4; for (let q = 0; q < 3; q++) ch[q].push(e[j + q]); }
+  const bg = ch.map(v => v.sort((a, b) => a - b)[200]), a = -deg * Math.PI / 180, C = Math.abs(Math.cos(a)), S = Math.abs(Math.sin(a)), w = Math.ceil(W * C + H * S), h = Math.ceil(H * C + W * S), t = document.createElement('canvas'), x = t.getContext('2d', { willReadFrequently: true });
+  t.width = w; t.height = h; x.fillStyle = `rgb(${bg})`; x.fillRect(0, 0, w, h); x.imageSmoothingQuality = 'high'; x.translate(w / 2, h / 2); x.rotate(a); x.drawImage(src, -W / 2, -H / 2, W, H);
+  const d = x.getImageData(0, 0, w, h).data, plain = (x0, y0, dx, dy, n) => { let odd = 0; for (let i = 0; i < n; i++) { const j = ((y0 + dy * i) * w + x0 + dx * i) * 4; if (Math.abs(d[j] - bg[0]) + Math.abs(d[j + 1] - bg[1]) + Math.abs(d[j + 2] - bg[2]) > 24) odd++; } return odd === 0; };
+  const mx = Math.max(0, (w - W) >> 1), my = Math.max(0, (h - H) >> 1); let l = 0, r = 0, u = 0, b = 0;
+  while (l < mx && plain(l, 0, 0, 1, h)) l++; while (r < mx && plain(w - 1 - r, 0, 0, 1, h)) r++; while (u < my && plain(0, u, 1, 0, w)) u++; while (b < my && plain(0, h - 1 - b, 1, 0, w)) b++;
+  c.width = org.width = w - l - r; c.height = org.height = h - u - b; octx.drawImage(t, -l, -u);
+  return { a, W, H, x: w / 2 - l, y: h / 2 - u };
+}
+let shot = null; // 기울기 되돌리기에 쓸 처음 그림
+async function open(src, label, keep) {
   const my = ++ticket; name = label.replace(/\.[^.]+$/, '');
   const k = Math.min(1, (matchMedia('(pointer:coarse)').matches ? 2400 : 4000) / Math.max(src.width, src.height));
   c.width = org.width = Math.round(src.width * k); c.height = org.height = Math.round(src.height * k);
-  octx.fillStyle = '#fff'; octx.fillRect(0, 0, org.width, org.height); octx.drawImage(src, 0, 0, org.width, org.height);
+  octx.fillStyle = '#fff'; octx.fillRect(0, 0, org.width, org.height); octx.imageSmoothingQuality = 'high'; octx.drawImage(src, 0, 0, org.width, org.height);
+  const W = org.width, H = org.height, tilt = pageTilt(), up = !keep && Math.abs(tilt) >= .6; shot = { src, label, up }; if (up) shot.turn = level(src, W, H, tilt);
+  $('level').hidden = Math.abs(tilt) < .6; $('level').textContent = up ? '원래 기울기로' : '똑바로 세우기';
   segs = []; order = []; copyNo = 0; $('copies').replaceChildren(); $('copies').hidden = true; fixing(false); pick(null); $('drop').hidden = true; $('view').hidden = $('bar').hidden = $('tools').hidden = false; trash = null; zoom(1); render(); hits();
   say(worker ? '글자를 찾는 중입니다…' : '글자 찾는 도구를 준비하는 중입니다… (처음 한 번만)');
   busy = true;
   try {
     const w = await getWorker(); await w.setParameters({ tessedit_pageseg_mode: '11' }); if (my !== ticket) return; say('글자를 찾는 중입니다…');
-    // 기울기를 먼저 재서 수평으로 맞춘 그림을 읽는다 (화면과 결과 이미지는 원래 기울기 그대로)
-    const d = pageTilt(), lean = Math.abs(d) >= .8; if (lean) say('기울기를 맞춰 글자를 찾는 중입니다…');
+    // 기울기를 먼저 재서 수평으로 맞춘 그림을 읽는다 (이미 똑바로 세웠으면 그대로 읽는다)
+    const d = up ? 0 : tilt, lean = Math.abs(d) >= .8; if (lean) say('기울기를 맞춰 글자를 찾는 중입니다…');
     let got = await read(w, lean ? d : 0, my); if (my !== ticket) return;
     const show = () => { const own = segs.filter(s => s.own || s.edit); segs = [...got.filter(g => !own.some(o => over(o.box, g.box))), ...own]; hits(); };
     if (lean && sum(got) < 600) { const g = await read(w, 0, my); if (my !== ticket) return; if (sum(g) > sum(got)) got = g; } // 기울기를 잘못 쟀을 때
+    if (up && sum(got) < 600) { const g = await read(w, -tilt, my); if (my !== ticket) return; if (sum(g) > sum(got) * 1.3 && !order.length) return open(src, label, true); } // 잘못 세웠을 때는 원래대로
     show();
     // 낱말이 빠졌거나 확신이 낮은 줄만 수평으로 세워 한 번 더 읽는다
     const len = v => v.replace(/[^A-Za-z0-9]/g, '').length, tall = g => g.box.up || g.box.h, wide = g => g.box.long || g.box.w;
     const weak = got.filter(g => wide(g) > tall(g) * 1.5 && (g.pt < 80 * len(g.text) || (g.hole || 0) > tall(g) * .45 || g.text.length * tall(g) * .42 < wide(g))).slice(0, 14);
     if (weak.length) { await w.setParameters({ tessedit_pageseg_mode: '7' }); for (const g of weak) { const r = await oneLine(w, g, 48); if (my !== ticket) return; const a = len(r.text), b = len(g.text); if (!g.edit && !g.job && a && ((a > b && r.c > 60) || (a >= b * .9 && r.c > 80 && r.c * b > g.pt))) g.text = r.text; } hits(); }
-    say(segs.length ? '' : '글자를 찾지 못했습니다. 「글자 직접 지정」을 누르고 글자 둘레를 끌어 주세요.');
+    say(segs.length ? (up ? '기울어진 이미지를 똑바로 세웠습니다.' : '') : '글자를 찾지 못했습니다. 「글자 직접 지정」을 누르고 글자 둘레를 끌어 주세요.');
+    if (up && segs.length) setTimeout(() => { if (my === ticket && $('msg').textContent.startsWith('기울어진')) say(''); }, 4000);
   } catch (e) { console.error(e); say('글자를 자동으로 찾지 못했습니다. 「글자 직접 지정」으로 글자 둘레를 끌어 주세요.'); } finally { if (my === ticket) busy = false; }
 }
 const over = (a, b) => Math.min(a.x + a.w, b.x + b.w) > Math.max(a.x, b.x) + 2 && Math.min(a.y + a.h, b.y + b.h) > Math.max(a.y, b.y) + Math.min(a.h, b.h) * .4;
@@ -197,6 +213,7 @@ $('stage').addEventListener('click', e => {
     if (near && near[0] < 18 && near[1] !== cur) return pick(near[1]);
   }
   if (cur && !drawing && (e.target === c || e.target === $('stage') || e.target === $('view'))) pick(null); });
+$('level').onclick = () => { if (shot && !order.length) open(shot.src, shot.label, shot.up); };
 $('home').onclick = () => { ticket++; say(''); fixing(false); pick(null); $('view').hidden = $('bar').hidden = $('tools').hidden = $('copies').hidden = true; $('drop').hidden = false; };
 // 확대 · 축소 (100% = 화면에 맞춘 크기)
 function zoom(k, ex, ey) {
@@ -215,7 +232,16 @@ const down = async (b, file) => {
   if (matchMedia('(pointer:coarse)').matches && navigator.canShare && navigator.canShare({ files: [f] })) { try { return await navigator.share({ files: [f] }); } catch (e) { if (e.name === 'AbortError') return; } }
   const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = file; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 };
-$('save').onclick = () => c.toBlob(b => down(b, name + '_바꿈.png'));
+// 원래 기울기로 저장: 처음 그림 위에 바뀐 곳만 다시 기울여 얹는다 (안 바꾼 곳은 처음 그림 그대로)
+function tilted() {
+  const { a, W, H, x: ox, y: oy } = shot.turn, make = (w, h) => { const t = document.createElement('canvas'); t.width = w; t.height = h; return t; }, w = c.width, h = c.height, m = make(w, h), mx = m.getContext('2d'), n = octx.getImageData(0, 0, w, h), o = n.data, e = ctx.getImageData(0, 0, w, h).data;
+  for (let i = 0; i < o.length; i += 4) { const on = Math.abs(o[i] - e[i]) + Math.abs(o[i + 1] - e[i + 1]) + Math.abs(o[i + 2] - e[i + 2]) > 3; o[i] = o[i + 1] = o[i + 2] = 0; o[i + 3] = on ? 255 : 0; } mx.putImageData(n, 0, 0);
+  const p = make(w, h), px = p.getContext('2d'); for (let y = -2; y <= 2; y++) for (let x = -2; x <= 2; x++) px.drawImage(m, x, y); px.globalCompositeOperation = 'source-in'; px.drawImage(c, 0, 0);
+  const t = make(W, H), x = t.getContext('2d'); x.imageSmoothingQuality = 'high'; x.fillStyle = '#fff'; x.fillRect(0, 0, W, H); x.drawImage(shot.src, 0, 0, W, H); x.translate(W / 2, H / 2); x.rotate(-a); x.drawImage(p, -ox, -oy); return t;
+}
+const save = t => t.toBlob(b => down(b, name + '_바꿈.png'));
+$('save').onclick = () => shot && shot.up ? $('how').showModal() : save(c);
+$('how1').onclick = () => { $('how').close(); save(c); }; $('how2').onclick = () => { $('how').close(); save(tilted()); }; $('how3').onclick = () => $('how').close();
 // 사본: 지금 상태를 번호 붙인 파일로 내려받고, 아래에 남겨 언제든 그 상태로 돌아간다
 $('copy').onclick = () => {
   const no = ++copyNo, my = ticket, state = snap();
