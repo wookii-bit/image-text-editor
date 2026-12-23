@@ -8,7 +8,7 @@ const hex = a => '#' + a.map(v => Math.max(0, Math.min(255, v)).toString(16).pad
 function render() {
   ctx.drawImage(org, 0, 0);
   for (const s of order) s.heal ? s.heal.segs.forEach(q => q.edit && Engine.match(ctx, s.heal, q.an, q.edit, c.width, c.height)) : Engine.apply(ctx, s.an, s.edit, c.width, c.height);
-  $('reset').disabled = $('save').disabled = $('copy').disabled = $('cmp').disabled = !order.length; $('level').disabled = !!order.length; $('undo').disabled = !order.length && !trash;
+  $('reset').disabled = $('save').disabled = $('copy').disabled = $('cmp').disabled = !order.length; $('undo').disabled = !order.length && !trash;
 }
 async function getWorker() {
   if (!worker) worker = Tesseract.createWorker('eng', 1, { workerPath: 'vendor/worker.min.js', corePath: 'vendor', langPath: 'vendor' }).catch(e => { worker = null; throw e; });
@@ -26,13 +26,13 @@ function level(src, W, H, deg) {
   return { a, W, H, x: w / 2 - l, y: h / 2 - u };
 }
 let shot = null; // 기울기 되돌리기에 쓸 처음 그림
-async function open(src, label, keep) {
+async function open(src, label, deg = 0) { // deg: 직접 맞춘 기울기. 자동으로는 돌리지 않는다 (배경이 있는 사진에서 크게 틀린다)
   const my = ++ticket; name = label.replace(/\.[^.]+$/, '');
   const k = Math.min(1, (matchMedia('(pointer:coarse)').matches ? 2400 : 4000) / Math.max(src.width, src.height));
   c.width = org.width = Math.round(src.width * k); c.height = org.height = Math.round(src.height * k);
   octx.fillStyle = '#fff'; octx.fillRect(0, 0, org.width, org.height); octx.imageSmoothingQuality = 'high'; octx.drawImage(src, 0, 0, org.width, org.height);
-  const W = org.width, H = org.height, tilt = pageTilt(), up = !keep && Math.abs(tilt) >= .6; shot = { src, label, up }; if (up) shot.turn = level(src, W, H, tilt);
-  $('level').hidden = Math.abs(tilt) < .6; $('level').textContent = up ? '원래 기울기로' : '똑바로 세우기';
+  const W = org.width, H = org.height, up = !!deg, tilt = up ? deg : pageTilt(); shot = { src, label, up, W, H, deg }; if (up) shot.turn = level(src, W, H, tilt);
+  $('turn').hidden = $('tc').hidden = true;
   segs = []; order = []; copyNo = 0; $('copies').replaceChildren(); $('copies').hidden = true; fixing(false); pick(null); $('drop').hidden = true; $('view').hidden = $('bar').hidden = $('tools').hidden = false; trash = null; zoom(1); render(); hits();
   say(worker ? '글자를 찾는 중입니다…' : '글자 찾는 도구를 준비하는 중입니다… (처음 한 번만)');
   busy = true;
@@ -43,14 +43,14 @@ async function open(src, label, keep) {
     let got = await read(w, lean ? d : 0, my); if (my !== ticket) return;
     const show = () => { const own = segs.filter(s => s.own || s.edit); segs = [...got.filter(g => !own.some(o => over(o.box, g.box))), ...own]; hits(); };
     if (lean && sum(got) < 600) { const g = await read(w, 0, my); if (my !== ticket) return; if (sum(g) > sum(got)) got = g; } // 기울기를 잘못 쟀을 때
-    if (up && sum(got) < 600) { const g = await read(w, -tilt, my); if (my !== ticket) return; if (sum(g) > sum(got) * 1.3 && !order.length) return open(src, label, true); } // 잘못 세웠을 때는 원래대로
+    if (up && sum(got) < 600) { const g = await read(w, pageTilt(), my); if (my !== ticket) return; if (sum(g) > sum(got) * 1.3) got = g; }
     show();
     // 낱말이 빠졌거나 확신이 낮은 줄만 수평으로 세워 한 번 더 읽는다
     const len = v => v.replace(/[^A-Za-z0-9]/g, '').length, tall = g => g.box.up || g.box.h, wide = g => g.box.long || g.box.w;
     const weak = got.filter(g => wide(g) > tall(g) * 1.5 && (g.pt < 80 * len(g.text) || (g.hole || 0) > tall(g) * .45 || g.text.length * tall(g) * .42 < wide(g))).slice(0, 14);
     if (weak.length) { await w.setParameters({ tessedit_pageseg_mode: '7' }); for (const g of weak) { const r = await oneLine(w, g, 48); if (my !== ticket) return; const a = len(r.text), b = len(g.text); if (!g.edit && !g.job && a && ((a > b && r.c > 60) || (a >= b * .9 && r.c > 80 && r.c * b > g.pt))) g.text = r.text; } hits(); }
-    say(segs.length ? (up ? '기울어진 이미지를 똑바로 세웠습니다.' : '') : '글자를 찾지 못했습니다. 「글자 직접 지정」을 누르고 글자 둘레를 끌어 주세요.');
-    if (up && segs.length) setTimeout(() => { if (my === ticket && $('msg').textContent.startsWith('기울어진')) say(''); }, 4000);
+    say(segs.length ? (!up && Math.abs(tilt) >= .8 && $('turn').hidden ? '글자가 기울어 있으면 먼저 「기울기 조절」로 맞추세요. 그래야 글자를 제대로 찾습니다.' : '') : '글자를 찾지 못했습니다. 「글자 직접 지정」을 누르고 글자 둘레를 끌어 주세요.');
+    setTimeout(() => { if (my === ticket && $('msg').textContent.startsWith('글자가 기울어')) say(''); }, 7000);
   } catch (e) { console.error(e); say('글자를 자동으로 찾지 못했습니다. 「글자 직접 지정」으로 글자 둘레를 끌어 주세요.'); } finally { if (my === ticket) busy = false; }
 }
 const over = (a, b) => Math.min(a.x + a.w, b.x + b.w) > Math.max(a.x, b.x) + 2 && Math.min(a.y + a.h, b.y + b.h) > Math.max(a.y, b.y) + Math.min(a.h, b.h) * .4;
@@ -206,15 +206,39 @@ const snap = () => order.map(s => s.heal ? s : { s, an: s.an, text: s.text, edit
 function restore(state) { for (const s of segs) s.edit = null; order = state.map(o => { if (o.heal) return o; Object.assign(o.s, { an: o.an, text: o.text, edit: { ...o.edit } }); return o.s; }); render(); fixing(false); pick(null); }
 $('reset').onclick = () => { trash = snap(); restore([]); say('처음 이미지로 돌아왔습니다. 「되돌리기」를 누르면 취소됩니다.'); setTimeout(() => say(''), 3000); };
 $('off').onclick = () => pick(null);
-addEventListener('keydown', e => { if (e.key === 'Escape' && !$('compare').open) { if (fix) fixing(false); else if (drawing) $('add').click(); else pick(null); } });
+addEventListener('keydown', e => { if (e.key === 'Escape' && !$('compare').open) { if (!$('turn').hidden) turning(false); else if (fix) fixing(false); else if (drawing) $('add').click(); else pick(null); } });
 $('stage').addEventListener('click', e => {
   if (e.target === c && !drawing && !fix && matchMedia('(pointer:coarse)').matches) {
     const p = at(e), k = c.width / c.getBoundingClientRect().width, near = segs.map(s => [Math.hypot(Math.max(s.box.x - p.x, 0, p.x - s.box.x - s.box.w), Math.max(s.box.y - p.y, 0, p.y - s.box.y - s.box.h)) / k, s]).sort((a, b) => a[0] - b[0])[0];
     if (near && near[0] < 18 && near[1] !== cur) return pick(near[1]);
   }
   if (cur && !drawing && (e.target === c || e.target === $('stage') || e.target === $('view'))) pick(null); });
-$('level').onclick = () => { if (shot && !order.length) open(shot.src, shot.label, shot.up); };
-$('home').onclick = () => { ticket++; say(''); fixing(false); pick(null); $('view').hidden = $('bar').hidden = $('tools').hidden = $('copies').hidden = true; $('drop').hidden = false; };
+// 기울기 직접 조절: 막대로 돌리거나, 글줄을 따라 선을 그으면 그 선이 수평이 된다
+let td = 0, tline = null, tsmall = null;
+const tc = $('tc'), tx = tc.getContext('2d');
+function turnDraw() {
+  const w = tc.width, h = tc.height, a = -td * Math.PI / 180, C = Math.abs(Math.cos(a)), S = Math.abs(Math.sin(a)), k = Math.min(w / (w * C + h * S), h / (h * C + w * S));
+  tx.setTransform(1, 0, 0, 1, 0, 0); tx.fillStyle = '#eceef1'; tx.fillRect(0, 0, w, h); tx.imageSmoothingQuality = 'high'; tx.translate(w / 2, h / 2); tx.rotate(a); tx.scale(k, k); tx.drawImage(tsmall, -w / 2, -h / 2); tx.setTransform(1, 0, 0, 1, 0, 0);
+  const u = w / (tc.getBoundingClientRect().width || w); tx.lineWidth = u; tx.strokeStyle = '#1463d866'; tx.beginPath(); for (let y = h / 14; y < h; y += h / 14) { tx.moveTo(0, y); tx.lineTo(w, y); } tx.stroke();
+  if (tline) { tx.lineWidth = 3 * u; tx.strokeStyle = '#e0571b'; tx.beginPath(); tx.moveTo(tline[0].x, tline[0].y); tx.lineTo(tline[1].x, tline[1].y); tx.stroke(); }
+  $('ta').value = -td; $('tv').textContent = (-td).toFixed(1) + '도';
+}
+const turnTo = v => { td = Math.max(-45, Math.min(45, Math.round(v * 10) / 10)) || 0; turnDraw(); };
+function turning(on) {
+  $('turn').hidden = tc.hidden = !on; $('view').hidden = $('bar').hidden = $('tools').hidden = on; $('copies').hidden = on || !$('copies').children.length; tline = null; if (!on) { zoom(z); return pick(null); }
+  fixing(false); if (drawing) $('add').click(); pick(null); $('none').hidden = true; say('');
+  const k = Math.min(1, 1600 / Math.max(shot.W, shot.H)); tsmall = document.createElement('canvas'); tsmall.width = tc.width = Math.round(shot.W * k); tsmall.height = tc.height = Math.round(shot.H * k);
+  const x = tsmall.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, tc.width, tc.height); x.imageSmoothingQuality = 'high'; x.drawImage(shot.src, 0, 0, tc.width, tc.height); turnTo(shot.deg);
+}
+$('level').onclick = () => { if (order.length) { say('기울기는 글자를 바꾸기 전에 맞춥니다. 「처음으로」를 누른 뒤 다시 눌러 주세요.'); return setTimeout(() => say(''), 4000); } turning(true); };
+$('ta').oninput = e => turnTo(-e.target.value); $('tl').onclick = () => turnTo(td + .1); $('tr').onclick = () => turnTo(td - .1); $('t0').onclick = () => turnTo(0); $('tx').onclick = () => turning(false);
+$('tok').onclick = () => { if (Math.abs(td - shot.deg) < .05) return turning(false); open(shot.src, shot.label, td); };
+const tat = e => { const r = tc.getBoundingClientRect(); return { x: (e.clientX - r.left) * tc.width / r.width, y: (e.clientY - r.top) * tc.height / r.height }; };
+tc.onpointerdown = e => { e.preventDefault(); tc.setPointerCapture(e.pointerId); tline = [tat(e), tat(e)]; };
+tc.onpointermove = e => { if (tline) { tline[1] = tat(e); turnDraw(); } };
+tc.onpointercancel = () => { tline = null; turnDraw(); };
+tc.onpointerup = () => { if (!tline) return; let [p, q] = tline; tline = null; if (p.x > q.x) [p, q] = [q, p]; const a = Math.atan2(q.y - p.y, q.x - p.x) * 180 / Math.PI; if (Math.hypot(q.x - p.x, q.y - p.y) > tc.width * .06 && Math.abs(a) < 60) turnTo(td + a); else turnDraw(); };
+$('home').onclick = () => { ticket++; $('turn').hidden = tc.hidden = true; say(''); fixing(false); pick(null); $('view').hidden = $('bar').hidden = $('tools').hidden = $('copies').hidden = true; $('drop').hidden = false; };
 // 확대 · 축소 (100% = 화면에 맞춘 크기)
 function zoom(k, ex, ey) {
   const v = $('view'), r = v.getBoundingClientRect(), ax = ex === undefined ? r.width / 2 : ex - r.left, ay = ey === undefined ? r.height / 2 : ey - r.top, old = z;
