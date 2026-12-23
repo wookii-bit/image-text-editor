@@ -83,6 +83,7 @@
     const score = d => { const c = Math.cos(d), s = Math.sin(d), m = new Map(); for (const [x, y] of pts) { const k = Math.round(y * c - x * s); m.set(k, (m.get(k) || 0) + 1); } let q = 0; for (const v of m.values()) q += v * v; return q; };
     const D = Math.PI / 180, mid = Math.round((hint || 0) / D); let best = 0, top = score(0) * 1.06;
     for (let d = mid - span; d <= mid + span; d += .5) { const q = score(d * D); if (q > top) { top = q; best = d * D; } }
+    if (best) { const c0 = best; for (let k = -4; k <= 4; k++) { const q = score(c0 + k * .1 * D); if (q > top) { top = q; best = c0 + k * .1 * D; } } }
     return Math.abs(best) < .6 * D ? 0 : best;
   }
   // 화면이 멈추지 않게 중간중간 숨을 돌린다
@@ -119,7 +120,7 @@
   // 잘못 읽기 쉬운 글자: 하나 빼 보기 · 비슷한 모양으로 바꿔 보기
   const TWIN = { l: 'I1i', I: 'l1', 1: 'lI', i: 'lj', j: 'i', O: '0Q', 0: 'O', S: '5', 5: 'S', 8: 'B', B: '8', f: 'Tt', T: 'fF', t: 'fl', c: 'e', e: 'c', Y: 'V', V: 'Y', Z: '2', 2: 'Z', G: '6', 6: 'G', u: 'n', n: 'u', ',': '.', '.': ',' };
   function variants(t) {
-    const o = new Set(); for (let i = 0; i < t.length; i++) { if (t.length > 2) o.add((t.slice(0, i) + t.slice(i + 1)).replace(/\s+/g, ' ').trim()); for (const k of TWIN[t[i]] || '') o.add(t.slice(0, i) + k + t.slice(i + 1)); }
+    const o = new Set(); for (let i = 0; i < t.length; i++) { if (i > 1 && i < t.length - 1 && t[i] !== ' ' && t[i - 1] !== ' ') o.add(t.slice(0, i) + ' ' + t.slice(i)); if (t.length > 2) o.add((t.slice(0, i) + t.slice(i + 1)).replace(/\s+/g, ' ').trim()); for (const k of TWIN[t[i]] || '') o.add(t.slice(0, i) + k + t.slice(i + 1)); }
     for (const [a, b] of [['rn', 'm'], ['m', 'rn'], ['vv', 'w'], ['cl', 'd']]) if (t.includes(a)) o.add(t.replace(a, b)); o.delete(t); return [...o];
   }
   // src = 원본 ImageData 전체, box = 글자 상자, 결과 = 지운 배경 + 글꼴 후보
@@ -141,7 +142,8 @@
       if (c < n * .15) break; ok = next; bg = fitBg(px, w, h, ok);
     }
     const ix0 = box.x - x0 - 2, ix1 = box.x + box.w - x0 + 2, iy0 = box.y - y0 - 2, iy1 = box.y + box.h - y0 + 2;
-    const inside = i => { const x = i % w, y = i / w | 0; return x >= ix0 && x < ix1 && y >= iy0 && y < iy1; };
+    const tc = Math.cos(box.ang || 0), ts = Math.sin(box.ang || 0), cx = box.x + box.w / 2 - x0, cy = box.y + box.h / 2 - y0, mg = 2 + (box.up || 0) * .12;
+    const inside = i => { const x = i % w, y = i / w | 0; if (box.up && (Math.abs((x + .5 - cx) * tc + (y + .5 - cy) * ts) > box.long / 2 + mg || Math.abs((y + .5 - cy) * tc - (x + .5 - cx) * ts) > box.up / 2 + mg)) return false; return x >= ix0 && x < ix1 && y >= iy0 && y < iy1; };
     const pat = await repeat(ctx, box, x0, y0, w, h, W, H) || await repeat(ctx, box, x0, y0, w, h, W, H, 40); if (pat) bg = pat; await tick();
     // 2. 글자색
     const devs = []; for (let i = 0; i < n; i++) if (inside(i)) devs.push([dev(i), i]);

@@ -24,11 +24,16 @@ async function open(src, label) {
   busy = true;
   try {
     const w = await getWorker(); await w.setParameters({ tessedit_pageseg_mode: '11' }); if (my !== ticket) return; say('글자를 찾는 중입니다…');
-    let got = await read(w, 0, my); if (my !== ticket) return;
+    // 기울기를 먼저 재서 수평으로 맞춘 그림을 읽는다 (화면과 결과 이미지는 원래 기울기 그대로)
+    const d = pageTilt(), lean = Math.abs(d) >= .8; if (lean) say('기울기를 맞춰 글자를 찾는 중입니다…');
+    let got = await read(w, lean ? d : 0, my); if (my !== ticket) return;
     const show = () => { const own = segs.filter(s => s.own || s.edit); segs = [...got.filter(g => !own.some(o => over(o.box, g.box))), ...own]; hits(); };
-    show(); const d = pageTilt(); // 비스듬한 글자: 기울기를 재서 바로 세운 뒤 한 번 더 읽는다
-    if (Math.abs(d) >= 5) { say('기울어진 글자를 확인하는 중입니다…'); const g = await read(w, d, my); if (my !== ticket) return; if (sum(g) > sum(got)) got = g; }
+    if (lean && sum(got) < 600) { const g = await read(w, 0, my); if (my !== ticket) return; if (sum(g) > sum(got)) got = g; } // 기울기를 잘못 쟀을 때
     show();
+    // 낱말이 빠졌거나 확신이 낮은 줄만 수평으로 세워 한 번 더 읽는다
+    const len = v => v.replace(/[^A-Za-z0-9]/g, '').length, tall = g => g.box.up || g.box.h, wide = g => g.box.long || g.box.w;
+    const weak = got.filter(g => wide(g) > tall(g) * 1.5 && (g.pt < 80 * len(g.text) || (g.hole || 0) > tall(g) * .45 || g.text.length * tall(g) * .42 < wide(g))).slice(0, 14);
+    if (weak.length) { await w.setParameters({ tessedit_pageseg_mode: '7' }); for (const g of weak) { const r = await oneLine(w, g, 48); if (my !== ticket) return; const a = len(r.text), b = len(g.text); if (!g.edit && !g.job && a && ((a > b && r.c > 60) || (a >= b * .9 && r.c > 80 && r.c * b > g.pt))) g.text = r.text; } hits(); }
     say(segs.length ? '' : '글자를 찾지 못했습니다. 「글자 직접 지정」을 누르고 글자 둘레를 끌어 주세요.');
   } catch (e) { console.error(e); say('글자를 자동으로 찾지 못했습니다. 「글자 직접 지정」으로 글자 둘레를 끌어 주세요.'); } finally { if (my === ticket) busy = false; }
 }
@@ -68,8 +73,8 @@ async function read(w, deg, my) {
   const out = join(words); if (!deg) return out;
   const cx = t.width / zz / 2, cy = t.height / zz / 2; // 돌린 자리를 원래 이미지 자리로
   for (const s of out) {
-    const q = s.box, P = [[q.x, q.y], [q.x + q.w, q.y], [q.x, q.y + q.h], [q.x + q.w, q.y + q.h]].map(([u, v]) => [(u - cx) * ca - (v - cy) * sa + org.width / 2, (u - cx) * sa + (v - cy) * ca + org.height / 2]);
-    const X = P.map(p => p[0]), Y = P.map(p => p[1]); s.box = { x: Math.min(...X), y: Math.min(...Y), w: Math.max(...X) - Math.min(...X), h: Math.max(...Y) - Math.min(...Y), ang: a };
+    const q = s.box, long = q.w, up = q.h, P = [[q.x, q.y], [q.x + q.w, q.y], [q.x, q.y + q.h], [q.x + q.w, q.y + q.h]].map(([u, v]) => [(u - cx) * ca - (v - cy) * sa + org.width / 2, (u - cx) * sa + (v - cy) * ca + org.height / 2]);
+    const X = P.map(p => p[0]), Y = P.map(p => p[1]); s.box = { x: Math.min(...X), y: Math.min(...Y), w: Math.max(...X) - Math.min(...X), h: Math.max(...Y) - Math.min(...Y), ang: a, long, up };
   }
   return out;
 }
@@ -105,9 +110,9 @@ function join(ws) {
   for (const w of ws) {
     const h = w.b - w.y, pt = w.c > 60 ? w.c * w.text.replace(/[^A-Za-z0-9]/g, '').length : 0;
     const s = out.find(({ last: o }) => { const H = Math.max(h, o.b - o.y), ov = Math.min(o.b, w.b) - Math.max(o.y, w.y); return ov > .5 * Math.min(h, o.b - o.y) && w.x - o.r < H * .9 && w.x - o.r > -H * .3; });
-    if (s) { s.text += ' ' + w.text; s.pt += pt; s.r = Math.max(s.r, w.r); s.y = Math.min(s.y, w.y); s.b = Math.max(s.b, w.b); s.last = w; } else out.push({ ...w, pt, last: w });
+    if (s) { s.hole = Math.max(s.hole || 0, w.x - s.last.r); s.text += ' ' + w.text; s.pt += pt; s.r = Math.max(s.r, w.r); s.y = Math.min(s.y, w.y); s.b = Math.max(s.b, w.b); s.last = w; } else out.push({ ...w, pt, last: w });
   }
-  return out.map(s => ({ text: s.text.replace(/\bAl\b/g, 'AI'), pt: s.pt, box: { x: s.x, y: s.y, w: s.r - s.x, h: s.b - s.y } })).sort((a, b) => a.box.y - b.box.y);
+  return out.map(s => ({ text: s.text.replace(/\bAl\b/g, 'AI'), pt: s.pt, hole: s.hole, box: { x: s.x, y: s.y, w: s.r - s.x, h: s.b - s.y } })).sort((a, b) => a.box.y - b.box.y);
 }
 function hits() {
   $('hits').replaceChildren(...segs.map(s => {
@@ -130,15 +135,16 @@ function prep(s, old, auto) {
   })();
   job.p.catch(() => { if (s.job === job) s.job = null; }); return job.p;
 }
+async function oneLine(w, g, px) {
+  const q = g.box, W = q.long || q.w, H = q.up || q.h, m = H * .25, k = Math.min(px / H, 5000 / (W + 2 * m)), t = document.createElement('canvas'), x = t.getContext('2d'); t.width = Math.ceil((W + 2 * m) * k); t.height = Math.ceil((H + 2 * m) * k);
+  x.imageSmoothingQuality = 'high'; x.translate(t.width / 2, t.height / 2); x.rotate(-(q.ang || 0)); x.scale(k, k); x.drawImage(org, -(q.x + q.w / 2), -(q.y + q.h / 2));
+  const { data } = await w.recognize(t); return { c: data.confidence, text: data.text.replace(/\s+/g, ' ').replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/[^\x20-\x7e]/g, '').replace(/\bAl\b/g, 'AI').trim() };
+}
 async function reread(q, my) { // 그 줄만 크게 다시 읽는다
   if (busy || !worker || my !== ticket) return []; busy = true; const out = [];
   try {
-    const w = await worker, a = q.ang || 0, m = q.h * .25; await w.setParameters({ tessedit_pageseg_mode: a ? '6' : '7' });
-    for (const px of [48, 80]) {
-      const k = px / q.h, t = document.createElement('canvas'), x = t.getContext('2d'); t.width = Math.ceil((q.w + 2 * m) * k); t.height = Math.ceil((q.h + 2 * m) * k); if (t.width > 5000) break;
-      x.imageSmoothingQuality = 'high'; x.translate(t.width / 2, t.height / 2); x.rotate(-a); x.scale(k, k); x.drawImage(org, -(q.x + q.w / 2), -(q.y + q.h / 2));
-      const { data } = await w.recognize(t); out.push(data.text.replace(/\s+/g, ' ').replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/[^\x20-\x7e]/g, '').replace(/\bAl\b/g, 'AI').trim());
-    }
+    const w = await worker, g = segs.find(s => s.box === q) || { box: q }; await w.setParameters({ tessedit_pageseg_mode: '7' });
+    for (const px of [48, 80]) out.push((await oneLine(w, g, px)).text);
   } catch (e) { console.error(e); } finally { busy = false; }
   return out;
 }
