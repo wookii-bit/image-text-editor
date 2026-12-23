@@ -79,13 +79,46 @@
 
   // 글자 줄의 기울기(라디안): 줄 방향으로 눌러 봤을 때 가장 또렷하게 뭉치는 각도
   function tiltOf(pts, hint, span = 25) {
+    if (pts.length > 12000) { const k = Math.ceil(pts.length / 12000); pts = pts.filter((_, i) => i % k === 0); }
     const score = d => { const c = Math.cos(d), s = Math.sin(d), m = new Map(); for (const [x, y] of pts) { const k = Math.round(y * c - x * s); m.set(k, (m.get(k) || 0) + 1); } let q = 0; for (const v of m.values()) q += v * v; return q; };
     const D = Math.PI / 180, mid = Math.round((hint || 0) / D); let best = 0, top = score(0) * 1.06;
     for (let d = mid - span; d <= mid + span; d += .5) { const q = score(d * D); if (q > top) { top = q; best = d * D; } }
     return Math.abs(best) < .6 * D ? 0 : best;
   }
+  // 화면이 멈추지 않게 중간중간 숨을 돌린다
+  const ch = new MessageChannel(), waits = []; ch.port1.onmessage = () => waits.shift()(); let last = 0;
+  const tick = async () => { if (performance.now() - last > 24) { await new Promise(r => { waits.push(r); ch.port2.postMessage(0); }); last = performance.now(); } };
+  // 줄무늬 · 격자 · 물방울 · 곧은 경계선처럼 되풀이되는 디자인 배경이면, 옆의 같은 무늬를 가져와 글자 밑을 채운다. 되풀이되지 않으면 null
+  async function repeat(ctx, box, x0, y0, w, h, W, H, g = 14) {
+    const bx0 = Math.floor(box.x) - 2, by0 = Math.floor(box.y) - 2, bx1 = Math.ceil(box.x + box.w) + 2, by1 = Math.ceil(box.y + box.h) + 2, bw = bx1 - bx0, bh = by1 - by0, R = 64;
+    const X0 = Math.max(0, x0 - Math.min(bw, 900) - R - 30), Y0 = Math.max(0, y0 - bh - R - 30), X1 = Math.min(W, x0 + w + Math.min(bw, 900) + R + 30), Y1 = Math.min(H, y0 + h + bh + R + 30), sw = X1 - X0, sh = Y1 - Y0, d = ctx.getImageData(X0, Y0, sw, sh).data;
+    const inBox = (x, y) => x >= bx0 && x < bx1 && y >= by0 && y < by1, at = (x, y) => ((y - Y0) * sw + x - X0) * 4, pts = [];
+    for (let k = 0; k < 6000 && pts.length < 420; k++) { const x = bx0 - g + (k * 7919 % (bw + 2 * g)), y = by0 - g + (k * 104729 % (bh + 2 * g)); if (x >= X0 && y >= Y0 && x < X1 && y < Y1 && !inBox(x, y)) pts.push([x, y]); }
+    if (pts.length < 80) return null;
+    const far = (a, b) => Math.abs(d[a] - d[b]) + Math.abs(d[a + 1] - d[b + 1]) + Math.abs(d[a + 2] - d[b + 2]) > 36;
+    const flat = [0, 1, 2].map(c => med(pts.map(([x, y]) => d[at(x, y) + c]))), odd = pts.filter(([x, y]) => { const a = at(x, y); return Math.abs(d[a] - flat[0]) + Math.abs(d[a + 1] - flat[1]) + Math.abs(d[a + 2] - flat[2]) > 36; });
+    if (odd.length < pts.length * .03 || odd.length < 8) return null;
+    // 무늬가 있는 점을 먼저 견주어 아닌 자리는 빨리 버린다
+    const set = [...odd.slice(0, 90), ...pts.filter(p => !odd.includes(p)).slice(0, 180)], m0 = Math.min(90, odd.length), got = [], test = (dx, dy) => {
+      let s = 0, c = 0; for (let i = 0; i < set.length; i++) { const x = set[i][0] + dx, y = set[i][1] + dy; if (x < X0 || y < Y0 || x >= X1 || y >= Y1 || inBox(x, y)) continue; c++; if (far(at(set[i][0], set[i][1]), at(x, y)) && ++s > m0 * .18) return; }
+      if (c > set.length * .5) got.push([s / c, dx, dy]);
+    };
+    for (const s of [1, -1]) { for (let v = bh; v < bh + R; v++) { for (let u = -R; u <= R; u++) test(u, s * v); await tick(); } if (bw < 900) for (let u = bw; u < bw + R; u++) { for (let v = -R; v <= R; v++) test(s * u, v); await tick(); } }
+    if (!got.length) return null; got.sort((a, b) => a[0] - b[0]); const use = got.filter(q => q[0] < got[0][0] + .015).slice(0, 7), out = new Float32Array(w * h * 3);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) for (let c = 0; c < 3; c++) {
+      const i = (y * w + x) * 3 + c, gx = x + x0, gy = y + y0; if (!inBox(gx, gy)) { out[i] = d[at(gx, gy) + c]; continue; }
+      const v = []; for (const [, dx, dy] of use) { const X = gx + dx, Y = gy + dy; if (X >= X0 && Y >= Y0 && X < X1 && Y < Y1 && !inBox(X, Y)) v.push(d[at(X, Y) + c]); } if (!v.length) return null; out[i] = med(v);
+    }
+    return out;
+  }
+  // 잘못 읽기 쉬운 글자: 하나 빼 보기 · 비슷한 모양으로 바꿔 보기
+  const TWIN = { l: 'I1i', I: 'l1', 1: 'lI', i: 'lj', j: 'i', O: '0Q', 0: 'O', S: '5', 5: 'S', 8: 'B', B: '8', f: 'Tt', T: 'fF', t: 'fl', c: 'e', e: 'c', Y: 'V', V: 'Y', Z: '2', 2: 'Z', G: '6', 6: 'G', u: 'n', n: 'u', ',': '.', '.': ',' };
+  function variants(t) {
+    const o = new Set(); for (let i = 0; i < t.length; i++) { if (t.length > 2) o.add((t.slice(0, i) + t.slice(i + 1)).replace(/\s+/g, ' ').trim()); for (const k of TWIN[t[i]] || '') o.add(t.slice(0, i) + k + t.slice(i + 1)); }
+    for (const [a, b] of [['rn', 'm'], ['m', 'rn'], ['vv', 'w'], ['cl', 'd']]) if (t.includes(a)) o.add(t.replace(a, b)); o.delete(t); return [...o];
+  }
   // src = 원본 ImageData 전체, box = 글자 상자, 결과 = 지운 배경 + 글꼴 후보
-  function analyze(ctx, box, text, W, H) {
+  async function analyze(ctx, box, text, W, H, more) { // more: 글자를 잘못 읽은 것 같을 때 다른 판독을 주는 함수
     const pad = Math.max(3, Math.round(box.h * .22));
     const x0 = Math.max(0, Math.floor(box.x - pad)), y0 = Math.max(0, Math.floor(box.y - pad));
     const w = Math.min(W, Math.ceil(box.x + box.w + pad)) - x0, h = Math.min(H, Math.ceil(box.y + box.h + pad)) - y0;
@@ -104,6 +137,7 @@
     }
     const ix0 = box.x - x0 - 2, ix1 = box.x + box.w - x0 + 2, iy0 = box.y - y0 - 2, iy1 = box.y + box.h - y0 + 2;
     const inside = i => { const x = i % w, y = i / w | 0; return x >= ix0 && x < ix1 && y >= iy0 && y < iy1; };
+    const pat = await repeat(ctx, box, x0, y0, w, h, W, H) || await repeat(ctx, box, x0, y0, w, h, W, H, 40); if (pat) bg = pat; await tick();
     // 2. 글자색
     const devs = []; for (let i = 0; i < n; i++) if (inside(i)) devs.push([dev(i), i]);
     devs.sort((a, b) => b[0] - a[0]); if (!devs.length || devs[0][0] < 25) throw new Error('이 자리에서 글자를 찾지 못했습니다.');
@@ -122,53 +156,74 @@
     // 4. 글자를 지우고 둘레 색으로 메운다
     const fill = new Float32Array(n * 3);
     for (let i = 0; i < n; i++) for (let c = 0; c < 3; c++) fill[i * 3 + c] = mask[i] ? bg[i * 3 + c] : px[i * 4 + c];
-    for (let it = 0; it < 80; it++) for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+    if (!pat) for (let it = 0; it < 80; it++) for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
       const i = y * w + x; if (!mask[i]) continue;
       for (let c = 0; c < 3; c++) fill[i * 3 + c] = (fill[(i - 1) * 3 + c] + fill[(i + 1) * 3 + c] + fill[(i - w) * 3 + c] + fill[(i + w) * 3 + c]) / 4;
     }
     // 5. 글꼴 찾기
     let tot = 0; for (const a of al) tot += a * a;
-    const quick = w * h > 60000 ? 1 : 2, err = (p, ss) => { if (p.size < 4) return 9; const q = alphaOf(p, text, w, h, ss || quick); let s = 0; for (let i = 0; i < n; i++) { const d = q[i] - al[i]; s += d * d; } return s / tot; };
+    const err = (p, ss) => { if (p.size < 4) return 9; const q = alphaOf(p, text, w, h, ss || 2); let s = 0; for (let i = 0; i < n; i++) { const d = q[i] - al[i]; s += d * d; } return s / tot; };
+    // 큰 글자는 줄인 그림에서 먼저 고르고, 마지막만 원래 크기로 맞춘다
+    const z = Math.max(1, Math.floor(Math.sqrt(n / 14000))), lw = Math.floor(w / z), lh = Math.floor(h / z), low = z > 1 ? new Float32Array(lw * lh) : al; let lt = tot;
+    if (z > 1) { for (let y = 0; y < lh * z; y++) for (let x = 0; x < lw * z; x++) low[(y / z | 0) * lw + (x / z | 0)] += al[y * w + x] / (z * z); lt = 0; for (const a of low) lt += a * a; }
+    const quick = (p, ss, t = text) => { if (p.size < 4) return 9; const q = alphaOf({ ...p, size: p.size / z, track: p.track / z, x: p.x / z, y: p.y / z }, t, lw, lh, ss || 2); let s = 0; for (let i = 0; i < lw * lh; i++) { const d = q[i] - low[i]; s += d * d; } return s / lt; };
     if (!pts.length) throw new Error('이 자리에서 글자를 찾지 못했습니다.');
     const ang = text.length > 2 ? tiltOf(pts, box.ang) : (box.ang || 0), ca = Math.cos(ang), sa = Math.sin(ang);
-    let l = 1e9, r = -1e9, t = 1e9, b = -1e9;
-    for (const [x, y] of pts) { const u = x * ca + y * sa, v = y * ca - x * sa; l = Math.min(l, u - .5); r = Math.max(r, u + .5); t = Math.min(t, v - .5); b = Math.max(b, v + .5); }
-    const cand = [];
-    for (const f of FONTS) {
-      const m = measure(f.fam, text), size = (b - t) / (m.t + m.b); if (!isFinite(size)) continue;
-      const track = text.length > 1 ? ((r - l) - (m.r - m.l) * size) / (text.length - 1) : 0;
-      if (Math.abs(track) > size * .2) continue;
-      const p = { fam: f.fam, label: f.label, size, track, ang, x: (l - m.l * size) * ca - (b - m.b * size) * sa, y: (l - m.l * size) * sa + (b - m.b * size) * ca }; p.err = err(p, 1); cand.push(p);
-    }
-    if (!cand.length) throw new Error('맞는 글꼴을 찾지 못했습니다. 글자 내용이 이미지와 같은지 확인해 주세요.');
-    cand.sort((a, b) => a.err - b.err);
-    const refine = (p, rounds) => {
-      let st = { size: p.size * .02, track: .25, x: .5, y: .5, ang: .004 };
+    let l = 1e9, r = -1e9, tp = 1e9, b = -1e9;
+    for (const [x, y] of pts) { const u = x * ca + y * sa, v = y * ca - x * sa; l = Math.min(l, u - .5); r = Math.max(r, u + .5); tp = Math.min(tp, v - .5); b = Math.max(b, v + .5); }
+    const guess = (f, t) => {
+      const m = measure(f.fam, t), size = (b - tp) / (m.t + m.b); if (!isFinite(size)) return null;
+      const track = t.length > 1 ? ((r - l) - (m.r - m.l) * size) / (t.length - 1) : 0; if (Math.abs(track) > size * .2) return null;
+      const p = { fam: f.fam, label: f.label, size, track, ang, x: (l - m.l * size) * ca - (b - m.b * size) * sa, y: (l - m.l * size) * sa + (b - m.b * size) * ca }; p.err = quick(p, 1, t); return p;
+    };
+    const refine = async (p, rounds, E = err, k0 = 1) => {
+      const st = { size: p.size * .02 * k0, track: .25 * k0, x: .5 * k0, y: .5 * k0, ang: .004 * k0 };
       for (let k = 0; k < rounds; k++) {
         let moved = false;
         for (const key of p.ang ? ['size', 'track', 'x', 'y', 'ang'] : ['size', 'track', 'x', 'y']) for (const s of [1, -1]) {
           const q = { ...p, [key]: p[key] + s * st[key] };
           if (key === 'size') q.track -= s * st.size * (width({ ...p, size: 1, track: 0 }, text)) / Math.max(1, text.length - 1);
-          q.err = err(q); if (q.err < p.err) { p = q; moved = true; }
+          q.err = E(q); if (q.err < p.err) { p = q; moved = true; } await tick();
         }
         if (!moved) { for (const key in st) st[key] /= 2; if (st.x < .04) break; }
       }
       return p;
     };
-    const best = cand.slice(0, n > 60000 ? 4 : 8).map(p => refine(p, n > 60000 ? 6 : 9)).sort((a, b) => a.err - b.err);
-    // 크기와 간격은 서로를 가려 주므로 크기를 달리해 몇 번 더 맞춰 본다
-    for (let j = 0; j < Math.min(n > 60000 ? 1 : 3, best.length); j++) for (const k of n > 60000 ? [1.03] : [.96, 1.03, 1.06, 1.1]) {
-      const b0 = best[j], q = { ...b0, size: b0.size * k }; q.track -= (k - 1) * b0.size * width({ ...b0, size: 1, track: 0 }, text) / Math.max(1, text.length - 1);
-      q.err = err(q); const z = refine(q, 9); if (z.err < best[j].err) best[j] = z;
+    const search = async () => {
+      const cand = []; for (const f of FONTS) { const p = guess(f, text); if (p) cand.push(p); await tick(); }
+      cand.sort((a, b) => a.err - b.err); const best = [];
+      for (const p of cand.slice(0, 10)) { p.err = quick(p); best.push(await refine(p, 3, quick, Math.min(z, 3))); } best.sort((a, b) => a.err - b.err);
+      for (let i = 0; i < Math.min(4, best.length); i++) best[i] = await refine(best[i], 9, quick, Math.min(z, 2)); best.sort((a, b) => a.err - b.err);
+      return { cand, best };
+    };
+    let { cand, best } = await search();
+    if (more && (!best.length || best[0].err > .15)) { // 글꼴이 안 맞으면 글자를 잘못 읽었는지 의심해 본다
+      const base = ['Arimo', 'Arimo Bold', 'Roboto', 'Open Sans', 'Poppins', 'Tinos'], fs = [...new Set([...best.slice(0, 5).map(q => q.label), ...base])].map(n => FONTS.find(f => f.label === n)).filter(Boolean);
+      const rate = async t => { let v = null; for (const f of fs) { const p = guess(f, t); if (p && (!v || p.err < v.err)) v = p; await tick(); } return v; };
+      const polish = async (p, t) => { const keep = text; text = t; p = await refine({ ...p, err: quick(p) }, 4, quick, Math.min(z, 3)); text = keep; return p.err; };
+      let seen = (await more()).filter(Boolean);
+      for (let turn = 0; turn < 2 && (!best.length || best[0].err > .15); turn++) {
+        const rated = []; for (const t of new Set([...seen, ...variants(text)])) { const p = t !== text && await rate(t); if (p) rated.push([p.err, t, p]); } seen = [];
+        rated.sort((a, b) => a[0] - b[0]); for (const q of rated.splice(6)) q[2] = null; for (const q of rated) q[0] = await polish(q[2], q[1]); rated.sort((a, b) => a[0] - b[0]);
+        const before = best.length ? best[0].err : 9; if (!rated.length || rated[0][0] > before * .8) break;
+        const was = text; text = rated[0][1]; const s2 = await search(); if (s2.best.length && s2.best[0].err < before * .7) ({ cand, best } = s2); else { text = was; break; }
+      }
     }
-    best.sort((a, b) => a.err - b.err); best[0] = refine(best[0], 14); best[0].err = err(best[0], 3);
+    if (!best.length) throw new Error('맞는 글꼴을 찾지 못했습니다. 글자 내용이 이미지와 같은지 확인해 주세요.');
+    // 크기와 간격은 서로를 가려 주므로 크기를 달리해 몇 번 더 맞춰 본다
+    for (let j = 0; j < Math.min(2, best.length) && best[j].err > .02; j++) for (const k of [.96, 1.04, 1.09]) {
+      const b0 = best[j], q = { ...b0, size: b0.size * k }; q.track -= (k - 1) * b0.size * width({ ...b0, size: 1, track: 0 }, text) / Math.max(1, text.length - 1);
+      q.err = quick(q); const y = await refine(q, 10, quick, Math.min(z, 3)); if (y.err < best[j].err) best[j] = y;
+    }
+    best.sort((a, b) => a.err - b.err); best[0].err = err(best[0]); best[0] = await refine(best[0], 14, err, z > 1 ? 1 : .5); if (best[0].err > .02) for (const k of [.985, 1.015]) { const b0 = best[0], q = { ...b0, size: b0.size * k }; q.track -= (k - 1) * b0.size * width({ ...b0, size: 1, track: 0 }, text) / Math.max(1, text.length - 1); q.err = err(q); const y = await refine(q, 8, err, .6); if (y.err < best[0].err) best[0] = y; }
+    best[0].err = err(best[0], 3);
     // 6. 글자색을 겹친 모양 기준으로 다시 맞춘다
     const a0 = alphaOf(best[0], text, w, h), num = [0, 0, 0]; let den = 0;
     for (let i = 0; i < n; i++) if (a0[i] > .85) { den += a0[i]; for (let c = 0; c < 3; c++) num[c] += px[i * 4 + c] * 1; }
     let cnt = 0; for (let i = 0; i < n; i++) if (a0[i] > .85) cnt++;
     const color = cnt > 12 && best[0].err < .12 ? num.map(v => v / cnt) : col;
     const all = [...best, ...cand.filter(c => !best.some(q => q.fam === c.fam))];
-    return { x0, y0, w, h, fill, mask, al, px: Uint8ClampedArray.from(px), fits: all, old: text, color: color.map(Math.round), refine };
+    return { x0, y0, w, h, fill, mask, al, px: Uint8ClampedArray.from(px), fits: all, old: text, color: color.map(Math.round), refine, pat: !!pat };
   }
 
   function place(an, e, W, H, ds = 0, dg = 0) { // 새 글자가 놓일 자리와 모양
@@ -196,9 +251,9 @@
   // 원본 글자와 겹쳐 보며 선명도 · 굵기 · 색을 잰다
   function calibrate(an, fam) {
     an.cal = an.cal || {}; if (an.cal[fam]) return an.cal[fam];
-    const a0 = alphaOf(an.fits.find(q => q.fam === fam), an.old, an.w, an.h), n = an.w * an.h; let best = { err: 1e9 }, before = 0, tot = 0;
+    const a0 = alphaOf(an.fits.find(q => q.fam === fam), an.old, an.w, an.h), n = an.w * an.h, hop = Math.max(1, Math.floor(n / 40000)) | 1; let best = { err: 1e9 }, before = 0, tot = 0;
     for (let i = 0; i < n; i++) { before += (a0[i] - an.al[i]) ** 2; tot += an.al[i] ** 2; }
-    for (const s of [0, .3, .4, .5, .6, .75, .9, 1.1]) { const b = shape(a0, an.w, an.h, s, 1); for (const g of [.55, .65, .75, .85, 1, 1.15, 1.3, 1.5]) { let r = 0; for (let i = 0; i < n; i++) if (b[i] > 0 || an.al[i] > 0) { const d = (b[i] > 0 ? Math.pow(b[i], g) : 0) - an.al[i]; r += d * d; } if (r < best.err) best = { err: r, s, g }; } }
+    for (const s of [0, .3, .4, .5, .6, .75, .9, 1.1]) { const b = shape(a0, an.w, an.h, s, 1); for (const g of [.55, .65, .75, .85, 1, 1.15, 1.3, 1.5]) { let r = 0; for (let i = 0; i < n; i += hop) if (b[i] > 0 || an.al[i] > 0) { const d = (b[i] > 0 ? Math.pow(b[i], g) : 0) - an.al[i]; r += d * d; } if (r * hop < best.err) best = { err: r * hop, s, g }; } }
     const a = shape(a0, an.w, an.h, best.s, best.g), u = [0, 0, 0]; let q = 0;
     for (let i = 0; i < n; i++) if (a[i] > .5) { q += a[i] * a[i]; for (let c = 0; c < 3; c++) u[c] += a[i] * (an.px[i * 4 + c] - an.fill[i * 3 + c] * (1 - a[i])); }
     return an.cal[fam] = { s: best.s, g: best.g, color: q > 5 && best.err / tot < .25 ? u.map(v => Math.max(0, Math.min(255, Math.round(v / q)))) : an.color, before: before / tot, after: best.err / tot };
@@ -210,7 +265,11 @@
     const a = g && g.a, at = new Float32Array(n);
     if (g) for (let y = 0; y < g.rh; y++) for (let x = 0; x < g.rw; x++) { const v = a[y * g.rw + x]; if (v < .004) continue; const X = x + g.rx - x0, Y = y + g.ry - y0; if (X >= 0 && Y >= 0 && X < w && Y < h) { at[Y * w + X] = v; hit[Y * w + X] = 1; } }
     for (let i = 0; i < n; i++) if (hit[i]) { const X = i % w, Y = i / w | 0; for (let j = -3; j <= 3; j++) for (let k = -3; k <= 3; k++) { const u = X + k, v = Y + j; if (u >= 0 && v >= 0 && u < w && v < h && op.mask[v * w + u]) zone[v * w + u] = 1; } }
-    heal(ctx, null, { x0, y0, w, h, mask: zone, mode: 'fill', skip: hit });
+    if (an.pat) { // 무늬 배경은 이어 그려 둔 무늬를 그대로 쓴다
+      const im = ctx.getImageData(x0, y0, w, h);
+      for (let i = 0; i < n; i++) if (zone[i]) { const X = i % w + x0 - an.x0, Y = (i / w | 0) + y0 - an.y0; if (X < 0 || Y < 0 || X >= an.w || Y >= an.h) { zone[i] = 0; continue; } for (let c = 0; c < 3; c++) im.data[i * 4 + c] = Math.round(an.fill[(Y * an.w + X) * 3 + c]); }
+      ctx.putImageData(im, x0, y0);
+    } else heal(ctx, null, { x0, y0, w, h, mask: zone, mode: 'fill', skip: hit });
     if (!g) return; const im = ctx.getImageData(x0, y0, w, h), col = g.col;
     for (let i = 0; i < n; i++) if (zone[i] && at[i]) for (let c = 0; c < 3; c++) im.data[i * 4 + c] = Math.round(im.data[i * 4 + c] * (1 - at[i]) + col[c] * at[i]);
     ctx.putImageData(im, x0, y0);
