@@ -173,5 +173,33 @@
     for (let i = 0; i < rw * rh; i++) if (a[i]) for (let c = 0; c < 3; c++) o.data[i * 4 + c] = Math.round(o.data[i * 4 + c] * (1 - a[i]) + e.color[c] * a[i]);
     ctx.putImageData(o, rx, ry);
   }
-  window.Engine = { FONTS, loadFonts, analyze, apply };
+  // 칠한 곳(mask)을 다듬는다. fill = 주변 색으로 메우기, soft = 경계 부드럽게, orig = 원본으로
+  function heal(ctx, octx, op) {
+    const { x0, y0, w, h, mask, mode } = op, im = ctx.getImageData(x0, y0, w, h), px = im.data, n = w * h;
+    if (mode === 'orig') { const o = octx.getImageData(x0, y0, w, h).data; for (let i = 0; i < n; i++) if (mask[i]) for (let c = 0; c < 3; c++) px[i * 4 + c] = o[i * 4 + c]; }
+    else if (mode === 'soft') {
+      let a = Float32Array.from(px); 
+      for (let it = 0; it < 2; it++) { const b = a.slice(); for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { const i = y * w + x; if (mask[i]) for (let c = 0; c < 3; c++) { let s = 0; for (let j = -1; j <= 1; j++) for (let k = -1; k <= 1; k++) s += a[(i + j * w + k) * 4 + c] * (2 - Math.abs(j)) * (2 - Math.abs(k)); b[i * 4 + c] = s / 16; } } a = b; }
+      for (let i = 0; i < n; i++) if (mask[i]) for (let c = 0; c < 3; c++) px[i * 4 + c] = Math.round(a[i * 4 + c]);
+    } else {
+      // 둘레의 배경색만 골라(옆 글자는 빼고) 안쪽으로 이어 붙인다
+      let ok = new Uint8Array(n), cnt = 0; for (let i = 0; i < n; i++) if (!mask[i]) { ok[i] = 1; cnt++; }
+      if (!cnt) return; const free = ok;
+      for (const lim of [70, 40, 25, 18]) { const bg = fitBg(px, w, h, ok), nx = new Uint8Array(n); let k = 0; for (let i = 0; i < n; i++) if (free[i] && Math.hypot(px[i * 4] - bg[i * 3], px[i * 4 + 1] - bg[i * 3 + 1], px[i * 4 + 2] - bg[i * 3 + 2]) < lim) { nx[i] = 1; k++; } if (k < cnt * .2) break; ok = nx; }
+      const lv = [{ w, h, v: new Float32Array(n * 3), a: Float32Array.from(ok) }];
+      for (let i = 0; i < n; i++) if (ok[i]) for (let c = 0; c < 3; c++) lv[0].v[i * 3 + c] = px[i * 4 + c];
+      while (lv.at(-1).w > 1 || lv.at(-1).h > 1) {
+        const p = lv.at(-1), W = Math.ceil(p.w / 2), H = Math.ceil(p.h / 2), q = { w: W, h: H, v: new Float32Array(W * H * 3), a: new Float32Array(W * H) };
+        for (let y = 0; y < p.h; y++) for (let x = 0; x < p.w; x++) { const i = y * p.w + x, j = (y >> 1) * W + (x >> 1); if (p.a[i]) { q.a[j] += p.a[i]; for (let c = 0; c < 3; c++) q.v[j * 3 + c] += p.v[i * 3 + c] * p.a[i]; } }
+        for (let j = 0; j < W * H; j++) if (q.a[j]) { for (let c = 0; c < 3; c++) q.v[j * 3 + c] /= q.a[j]; q.a[j] = 1; } lv.push(q);
+      }
+      for (let l = lv.length - 2; l >= 0; l--) {
+        const p = lv[l], q = lv[l + 1], hole = []; for (let i = 0; i < p.w * p.h; i++) if (!p.a[i]) { hole.push(i); const j = ((i / p.w | 0) >> 1) * q.w + (i % p.w >> 1); for (let c = 0; c < 3; c++) p.v[i * 3 + c] = q.v[j * 3 + c]; }
+        for (let it = 0; it < 24; it++) for (const i of hole) { const x = i % p.w, y = i / p.w | 0, L = x ? i - 1 : i, R = x < p.w - 1 ? i + 1 : i, U = y ? i - p.w : i, D = y < p.h - 1 ? i + p.w : i; for (let c = 0; c < 3; c++) p.v[i * 3 + c] = (p.v[L * 3 + c] + p.v[R * 3 + c] + p.v[U * 3 + c] + p.v[D * 3 + c]) / 4; }
+      }
+      for (let i = 0; i < n; i++) if (mask[i]) for (let c = 0; c < 3; c++) px[i * 4 + c] = Math.round(lv[0].v[i * 3 + c]);
+    }
+    ctx.putImageData(im, x0, y0);
+  }
+  window.Engine = { FONTS, loadFonts, analyze, apply, heal };
 })();

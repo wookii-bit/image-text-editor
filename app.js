@@ -1,14 +1,14 @@
 const $ = id => document.getElementById(id);
 const c = $('c'), ctx = c.getContext('2d', { willReadFrequently: true }), org = document.createElement('canvas'), octx = org.getContext('2d', { willReadFrequently: true });
-let segs = [], cur = null, order = [], drawing = false, name = 'image', worker = null, ticket = 0;
+let segs = [], cur = null, order = [], drawing = false, name = 'image', worker = null, ticket = 0, copyNo = 0, z = 1, trash = null;
 const say = t => { $('msg').textContent = t || ''; };
 const ready = Engine.loadFonts();
 const hex = a => '#' + a.map(v => Math.max(0, Math.min(255, v)).toString(16).padStart(2, '0')).join('');
 
 function render() {
   ctx.drawImage(org, 0, 0);
-  for (const s of order) Engine.apply(ctx, s.an, s.edit, c.width, c.height);
-  $('undo').disabled = $('save').disabled = !order.length;
+  for (const s of order) s.heal ? Engine.heal(ctx, octx, s.heal) : Engine.apply(ctx, s.an, s.edit, c.width, c.height);
+  $('reset').disabled = $('save').disabled = $('copy').disabled = $('cmp').disabled = !order.length; $('undo').disabled = !order.length && !trash;
 }
 async function getWorker() {
   if (!worker) worker = Tesseract.createWorker('eng', 1, { workerPath: 'vendor/worker.min.js', corePath: 'vendor', langPath: 'vendor' });
@@ -19,7 +19,7 @@ async function open(src, label) {
   const k = Math.min(1, 4000 / Math.max(src.width, src.height));
   c.width = org.width = Math.round(src.width * k); c.height = org.height = Math.round(src.height * k);
   octx.fillStyle = '#fff'; octx.fillRect(0, 0, org.width, org.height); octx.drawImage(src, 0, 0, org.width, org.height);
-  segs = []; order = []; pick(null); $('drop').hidden = true; $('wrap').hidden = $('tools').hidden = false; render(); hits();
+  segs = []; order = []; copyNo = 0; $('copies').replaceChildren(); $('copies').hidden = true; fixing(false); pick(null); $('drop').hidden = true; $('view').hidden = $('bar').hidden = $('tools').hidden = false; trash = null; zoom(1); render(); hits();
   say('글자를 찾는 중입니다…');
   try {
     const w = await getWorker(), z = Math.max(1, Math.min(3, 1800 / org.width)), t = document.createElement('canvas');
@@ -34,7 +34,8 @@ async function open(src, label) {
         if (q.confidence <= 35 || !/[A-Za-z0-9]/.test(q.text)) continue;
         const n = { text: q.text, c: q.confidence, x: q.bbox.x0 / z, y: q.bbox.y0 / z, r: q.bbox.x1 / z, b: q.bbox.y1 / z };
         const dup = words.filter(o => Math.min(o.r, n.r) > Math.max(o.x, n.x) && Math.min(o.b, n.b) > Math.max(o.y, n.y));
-        if (dup.some(o => o.c >= n.c)) continue;
+        const dw = dup.reduce((v, o) => v + o.r - o.x, 0), nw = n.r - n.x; // 첫 글자를 빠뜨린 짧은 판독이 온전한 판독을 밀어내지 않게
+        if (dup.length && (nw < dw * .97 || (nw < dw * 1.05 && dup.some(o => o.c >= n.c)))) continue;
         for (const o of dup) words.splice(words.indexOf(o), 1); words.push(n);
       }
     }
@@ -81,7 +82,7 @@ function hits() {
   $('hits').replaceChildren(...segs.map(s => {
     const b = document.createElement('button'), q = s.box; b.className = 'hit' + (s === cur ? ' on' : ''); b.title = s.edit ? s.edit.text : s.text; b.setAttribute('aria-label', '글자 바꾸기: ' + b.title);
     Object.assign(b.style, { left: (q.x - 3) / c.width * 100 + '%', top: (q.y - 3) / c.height * 100 + '%', width: (q.w + 6) / c.width * 100 + '%', height: (q.h + 6) / c.height * 100 + '%' });
-    b.onclick = () => pick(s); return b;
+    b.onclick = () => pick(s === cur ? null : s); return b;
   }));
 }
 function pick(s) {
@@ -108,7 +109,7 @@ $('ed').onsubmit = async ev => {
       s.edit = { fam: s.an.fits[0].fam, scale: 1, track: 0, dy: 0, color: s.an.color, align: Math.abs(mid - .5) < .03 ? 'center' : mid > .6 && /^[\d.,$€£\s%-]+$/.test(old) ? 'right' : 'left' };
       if (!order.includes(s)) order.push(s);
     }
-    s.edit.text = neu; render(); hits(); fine(); say('');
+    trash = null; s.edit.text = neu; render(); hits(); fine(); say('');
   } catch (e) { console.error(e); say(e.message); }
 };
 const tweak = f => { if (cur && cur.edit) { f(cur.edit); render(); fine(); } };
@@ -117,18 +118,81 @@ $('scale').oninput = e => tweak(q => { q.scale = +e.target.value; });
 $('track').oninput = e => tweak(q => { q.track = +e.target.value; });
 $('color').oninput = e => tweak(q => { q.color = [1, 3, 5].map(i => parseInt(e.target.value.substr(i, 2), 16)); });
 $('align').onclick = e => { if (e.target.dataset.v) tweak(q => { q.align = e.target.dataset.v; }); };
-$('undo').onclick = () => { const s = order.pop(); if (s) { s.edit = null; render(); pick(s); } };
+$('undo').onclick = () => { if (!order.length && trash) { const t = trash; trash = null; return restore(t); } const s = order.pop(); if (!s) return; if (s.heal) return render(); s.edit = null; render(); if (!fix) pick(s); };
+const snap = () => order.map(s => s.heal ? s : { s, an: s.an, text: s.text, edit: { ...s.edit } });
+function restore(state) { for (const s of segs) s.edit = null; order = state.map(o => { if (o.heal) return o; Object.assign(o.s, { an: o.an, text: o.text, edit: { ...o.edit } }); return o.s; }); render(); fixing(false); pick(null); }
+$('reset').onclick = () => { trash = snap(); restore([]); say('처음 이미지로 돌아왔습니다. 「되돌리기」를 누르면 취소됩니다.'); setTimeout(() => say(''), 3000); };
+$('off').onclick = () => pick(null);
+addEventListener('keydown', e => { if (e.key === 'Escape' && !$('compare').open) { if (fix) fixing(false); else if (drawing) $('add').click(); else pick(null); } });
+$('stage').addEventListener('click', e => { if (cur && !drawing && (e.target === c || e.target === $('stage') || e.target === $('view'))) pick(null); });
+$('home').onclick = () => { ticket++; say(''); fixing(false); pick(null); $('view').hidden = $('bar').hidden = $('tools').hidden = $('copies').hidden = true; $('drop').hidden = false; };
+// 확대 · 축소 (100% = 화면에 맞춘 크기)
+function zoom(k, ex, ey) {
+  const v = $('view'), r = v.getBoundingClientRect(), ax = ex === undefined ? r.width / 2 : ex - r.left, ay = ey === undefined ? r.height / 2 : ey - r.top, old = z;
+  z = Math.max(1, Math.min(8, k)); const base = Math.min(c.width, $('stage').clientWidth);
+  const px = (v.scrollLeft + ax) / old, py = (v.scrollTop + ay) / old; $('wrap').style.width = base * z + 'px'; v.scrollLeft = px * z - ax; v.scrollTop = py * z - ay;
+  $('zv').textContent = Math.round(z * 100) + '%'; $('zo').disabled = z <= 1; $('zi').disabled = z >= 8;
+}
+$('zi').onclick = () => zoom(z * 1.5); $('zo').onclick = () => zoom(z / 1.5); $('zv').onclick = () => zoom(1);
+$('view').addEventListener('wheel', e => { if (e.ctrlKey) { e.preventDefault(); zoom(z * Math.exp(-e.deltaY / 300), e.clientX, e.clientY); } }, { passive: false });
+addEventListener('resize', () => { if (!$('view').hidden) zoom(z); });
 $('peek').onpointerdown = () => { ctx.drawImage(org, 0, 0); $('wrap').classList.add('clean'); };
 $('peek').onpointerup = $('peek').onpointerleave = () => { if ($('wrap').classList.contains('clean')) { $('wrap').classList.remove('clean'); render(); } };
-$('save').onclick = () => c.toBlob(b => { const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = name + '_바꿈.png'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); });
+const down = (b, file) => { const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = file; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); };
+$('save').onclick = () => c.toBlob(b => down(b, name + '_바꿈.png'));
+// 사본: 지금 상태를 번호 붙인 파일로 내려받고, 아래에 남겨 언제든 그 상태로 돌아간다
+$('copy').onclick = () => {
+  const no = ++copyNo, my = ticket, state = snap();
+  c.toBlob(b => {
+    down(b, `${name}_사본${no}.png`); if (my !== ticket) return;
+    const f = document.createElement('figure'), im = new Image(), t = document.createElement('figcaption'), go = document.createElement('button');
+    im.src = URL.createObjectURL(b); im.alt = t.textContent = '사본 ' + no; go.textContent = '이 상태로 돌아가기';
+    go.onclick = () => { restore(state); say(`사본 ${no} 상태로 돌아왔습니다.`); setTimeout(() => say(''), 2000); };
+    f.append(im, t, go); $('copies').append(f); $('copies').hidden = false;
+  });
+};
+// 원본과 나란히 (두 칸이 같이 확대되고 같이 움직인다)
+const panes = [...document.querySelectorAll('.pane')];
+function cz() { const p = panes[0], k = Math.min(p.clientWidth / c.width, p.clientHeight / c.height, 1) * +$('cz').value, o = panes[0], fx = (o.scrollLeft + o.clientWidth / 2) / (o.scrollWidth || 1), fy = (o.scrollTop + o.clientHeight / 2) / (o.scrollHeight || 1); for (const id of ['ca', 'cb']) $(id).style.width = c.width * k + 'px'; o.scrollLeft = fx * o.scrollWidth - o.clientWidth / 2; o.scrollTop = fy * o.scrollHeight - o.clientHeight / 2; }
+$('cz').oninput = cz;
+panes.forEach((p, i) => p.addEventListener('scroll', () => { const q = panes[1 - i]; if (Math.abs(q.scrollLeft - p.scrollLeft) > 1 || Math.abs(q.scrollTop - p.scrollTop) > 1) { q.scrollLeft = p.scrollLeft; q.scrollTop = p.scrollTop; } }));
+$('cmp').onclick = () => { for (const [id, src] of [['ca', org], ['cb', c]]) { const t = $(id); t.width = c.width; t.height = c.height; t.getContext('2d').drawImage(src, 0, 0); } $('compare').classList.toggle('wide', c.width > c.height * 2); $('cz').value = 1; $('compare').showModal(); cz(); };
+$('cmpx').onclick = () => $('compare').close();
+// 어색한 곳 다듬기
+let fix = false, mode = 'fill', tool = 'brush', pts = null;
+const pc = $('paint'), pctx = pc.getContext('2d', { willReadFrequently: true });
+const HINT = { fill: '얼룩이나 남은 자국을 칠하면 둘레 배경색으로 메웁니다. 글자를 칠하면 글자도 지워집니다.', soft: '바꾼 글자가 주변보다 또렷하거나 경계가 도드라질 때 칠하세요. 여러 번 칠하면 더 부드러워집니다.', orig: '칠한 곳만 처음 이미지로 되돌립니다.' };
+function fixing(on) {
+  fix = on; drawing = false; $('wrap').classList.remove('draw'); $('wrap').classList.toggle('fixing', on); $('heal').hidden = !on; $('fix').classList.toggle('go', on); $('wrap').style.touchAction = on ? 'none' : 'manipulation';
+  if (on) { pick(null); $('none').hidden = true; pc.width = c.width; pc.height = c.height; seg(); }
+  else $('none').hidden = !!cur;
+}
+function seg() { for (const b of $('mode').children) b.classList.toggle('on', b.dataset.v === mode); for (const b of $('tool').children) b.classList.toggle('on', b.dataset.v === tool); $('hint').textContent = HINT[mode]; $('sizeBox').hidden = tool !== 'brush'; }
+$('fix').onclick = () => { say(''); fixing(!fix); }; $('done').onclick = () => fixing(false);
+$('mode').onclick = e => { if (e.target.dataset.v) { mode = e.target.dataset.v; seg(); } }; $('tool').onclick = e => { if (e.target.dataset.v) { tool = e.target.dataset.v; seg(); } };
+function stroke() {
+  pctx.clearRect(0, 0, pc.width, pc.height); pctx.fillStyle = pctx.strokeStyle = '#ff6a1a'; const a = pts[0], z = pts.at(-1);
+  if (tool === 'rect') return pctx.fillRect(Math.min(a.x, z.x), Math.min(a.y, z.y), Math.abs(a.x - z.x), Math.abs(a.y - z.y));
+  pctx.lineWidth = +$('size').value * c.width / c.getBoundingClientRect().width; pctx.lineCap = pctx.lineJoin = 'round'; pctx.beginPath(); pctx.moveTo(a.x, a.y); for (const p of pts) pctx.lineTo(p.x, p.y); pctx.lineTo(z.x + .01, z.y); pctx.stroke();
+}
+function commit() {
+  const d = pctx.getImageData(0, 0, pc.width, pc.height).data, W = pc.width, H = pc.height; let l = W, r = -1, t = H, b = -1;
+  for (let i = 0; i < W * H; i++) if (d[i * 4 + 3] > 100) { const x = i % W, y = i / W | 0; if (x < l) l = x; if (x > r) r = x; if (y < t) t = y; b = y; }
+  pctx.clearRect(0, 0, W, H); if (r < 0) return;
+  const m = Math.max(12, Math.round(Math.min(r - l, b - t) * .5)), x0 = Math.max(0, l - m), y0 = Math.max(0, t - m), w = Math.min(W, r + m + 1) - x0, h = Math.min(H, b + m + 1) - y0, mask = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) mask[y * w + x] = d[((y + y0) * W + x + x0) * 4 + 3] > 100 ? 1 : 0;
+  trash = null; order.push({ heal: { x0, y0, w, h, mask, mode } }); render();
+}
 // 직접 지정
-$('add').onclick = () => { drawing = !drawing; $('wrap').classList.toggle('draw', drawing); say(drawing ? '바꿀 글자 둘레를 끌어서 네모를 그리세요.' : ''); };
+$('add').onclick = () => { if (fix) fixing(false); drawing = !drawing; $('wrap').classList.toggle('draw', drawing); say(drawing ? '바꿀 글자 둘레를 끌어서 네모를 그리세요.' : ''); };
 let st = null, rub = null;
 const at = e => { const r = c.getBoundingClientRect(); return { x: Math.max(0, Math.min(c.width, (e.clientX - r.left) * c.width / r.width)), y: Math.max(0, Math.min(c.height, (e.clientY - r.top) * c.height / r.height)) }; };
 $('wrap').style.touchAction = 'manipulation';
-$('wrap').onpointerdown = e => { if (!drawing) return; e.preventDefault(); $('wrap').setPointerCapture(e.pointerId); st = at(e); rub = document.createElement('div'); rub.id = 'rub'; $('wrap').append(rub); };
-$('wrap').onpointermove = e => { if (!st) return; const p = at(e); Object.assign(rub.style, { left: Math.min(p.x, st.x) / c.width * 100 + '%', top: Math.min(p.y, st.y) / c.height * 100 + '%', width: Math.abs(p.x - st.x) / c.width * 100 + '%', height: Math.abs(p.y - st.y) / c.height * 100 + '%' }); };
+$('wrap').onpointerdown = e => { if (fix) { e.preventDefault(); $('wrap').setPointerCapture(e.pointerId); pts = [at(e)]; return stroke(); } if (!drawing) return; e.preventDefault(); $('wrap').setPointerCapture(e.pointerId); st = at(e); rub = document.createElement('div'); rub.id = 'rub'; $('wrap').append(rub); };
+$('wrap').onpointermove = e => { if (pts) { pts.push(at(e)); return stroke(); } if (!st) return; const p = at(e); Object.assign(rub.style, { left: Math.min(p.x, st.x) / c.width * 100 + '%', top: Math.min(p.y, st.y) / c.height * 100 + '%', width: Math.abs(p.x - st.x) / c.width * 100 + '%', height: Math.abs(p.y - st.y) / c.height * 100 + '%' }); };
+$('wrap').onpointercancel = () => { pts = null; pctx.clearRect(0, 0, pc.width, pc.height); };
 $('wrap').onpointerup = e => {
+  if (pts) { pts = null; return commit(); }
   if (!st) return; const p = at(e), b = { x: Math.min(p.x, st.x), y: Math.min(p.y, st.y), w: Math.abs(p.x - st.x), h: Math.abs(p.y - st.y) }; st = null; rub.remove(); drawing = false; $('wrap').classList.remove('draw'); say('');
   if (b.w < 6 || b.h < 6) return; const s = { text: '', box: b }; segs.push(s); pick(s); say('「지금 글자」에 이미지에 적힌 글자를 그대로 적어 주세요.'); $('old').focus();
 };
@@ -138,7 +202,7 @@ $('file').onchange = e => { load(e.target.files[0]); e.target.value = ''; };
 addEventListener('dragover', e => { e.preventDefault(); $('drop').classList.add('over'); }); addEventListener('dragleave', () => $('drop').classList.remove('over'));
 addEventListener('drop', e => { e.preventDefault(); $('drop').classList.remove('over'); load(e.dataTransfer.files[0]); });
 addEventListener('paste', e => { const f = [...e.clipboardData.files][0]; if (f) load(f); });
-for (const [f, label] of [['menu', '메뉴판'], ['poster', '포스터'], ['button', '앱 화면']]) {
+for (const [f, label] of [['menu', '메뉴판'], ['poster', '포스터'], ['button', '앱 화면'], ['handout', '강의 핸드아웃']]) {
   const b = document.createElement('button'); b.type = 'button'; b.textContent = label; b.style.margin = '4px';
   b.onclick = async () => load(new File([await (await fetch(`samples/${f}.png`)).blob()], f + '.png')); $('samples').append(b);
 }
