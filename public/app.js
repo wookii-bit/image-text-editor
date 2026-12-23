@@ -21,6 +21,7 @@ async function open(src, label) {
   octx.fillStyle = '#fff'; octx.fillRect(0, 0, org.width, org.height); octx.drawImage(src, 0, 0, org.width, org.height);
   segs = []; order = []; copyNo = 0; $('copies').replaceChildren(); $('copies').hidden = true; fixing(false); pick(null); $('drop').hidden = true; $('view').hidden = $('bar').hidden = $('tools').hidden = false; trash = null; zoom(1); render(); hits();
   say(worker ? '글자를 찾는 중입니다…' : '글자 찾는 도구를 준비하는 중입니다… (처음 한 번만)');
+  busy = true;
   try {
     const w = await getWorker(); await w.setParameters({ tessedit_pageseg_mode: '11' }); if (my !== ticket) return; say('글자를 찾는 중입니다…');
     let got = await read(w, 0, my); if (my !== ticket) return;
@@ -29,7 +30,7 @@ async function open(src, label) {
     if (Math.abs(d) >= 5) { say('기울어진 글자를 확인하는 중입니다…'); const g = await read(w, d, my); if (my !== ticket) return; if (sum(g) > sum(got)) got = g; }
     show();
     say(segs.length ? '' : '글자를 찾지 못했습니다. 「글자 직접 지정」을 누르고 글자 둘레를 끌어 주세요.');
-  } catch (e) { console.error(e); say('글자를 자동으로 찾지 못했습니다. 「글자 직접 지정」으로 글자 둘레를 끌어 주세요.'); }
+  } catch (e) { console.error(e); say('글자를 자동으로 찾지 못했습니다. 「글자 직접 지정」으로 글자 둘레를 끌어 주세요.'); } finally { if (my === ticket) busy = false; }
 }
 const over = (a, b) => Math.min(a.x + a.w, b.x + b.w) > Math.max(a.x, b.x) + 2 && Math.min(a.y + a.h, b.y + b.h) > Math.max(a.y, b.y) + Math.min(a.h, b.h) * .4;
 const sum = g => g.reduce((v, s) => v + s.pt, 0);
@@ -115,9 +116,35 @@ function hits() {
     b.onclick = () => pick(s === cur ? null : s); return b;
   }));
 }
+// 글자를 누르는 순간부터 글꼴을 미리 맞춰 둔다. 잘못 읽은 글자는 다시 읽어 바로잡는다
+let busy = false;
+function prep(s, old, auto) {
+  if (s.job && s.job.old === old) return s.job.p;
+  const job = s.job = { old }, my = ticket;
+  job.p = (async () => {
+    await ready; await new Promise(r => setTimeout(r, 30));
+    const an = await Engine.analyze(octx, s.box, old, org.width, org.height, auto ? () => reread(s.box, my) : null);
+    if (my !== ticket || s.job !== job) return an; job.old = an.old;
+    if (an.old !== old) { s.fix = [old, an.old]; if (!s.edit) s.text = an.old; if (cur === s && !s.edit) { if ($('old').value === old) $('old').value = an.old; if ($('neu').value === old) { $('neu').value = an.old; if (document.activeElement === $('neu')) $('neu').select(); } } hits(); }
+    return an;
+  })();
+  job.p.catch(() => { if (s.job === job) s.job = null; }); return job.p;
+}
+async function reread(q, my) { // 그 줄만 크게 다시 읽는다
+  if (busy || !worker || my !== ticket) return []; busy = true; const out = [];
+  try {
+    const w = await worker, a = q.ang || 0, m = q.h * .25; await w.setParameters({ tessedit_pageseg_mode: a ? '6' : '7' });
+    for (const px of [48, 80]) {
+      const k = px / q.h, t = document.createElement('canvas'), x = t.getContext('2d'); t.width = Math.ceil((q.w + 2 * m) * k); t.height = Math.ceil((q.h + 2 * m) * k); if (t.width > 5000) break;
+      x.imageSmoothingQuality = 'high'; x.translate(t.width / 2, t.height / 2); x.rotate(-a); x.scale(k, k); x.drawImage(org, -(q.x + q.w / 2), -(q.y + q.h / 2));
+      const { data } = await w.recognize(t); out.push(data.text.replace(/\s+/g, ' ').replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/[^\x20-\x7e]/g, '').replace(/\bAl\b/g, 'AI').trim());
+    }
+  } catch (e) { console.error(e); } finally { busy = false; }
+  return out;
+}
 function pick(s) {
   cur = s; $('none').hidden = !!s; $('ed').hidden = !s; hits(); if (!s) return;
-  $('old').value = s.text; $('neu').value = s.edit ? s.edit.text : s.text; fine(); if (matchMedia('(pointer:fine)').matches) { $('neu').focus(); $('neu').select(); }
+  $('old').value = s.text; $('neu').value = s.edit ? s.edit.text : s.text; fine(); if (!s.an && s.text) prep(s, s.text, true).catch(() => {}); if (matchMedia('(pointer:fine)').matches) { $('neu').focus(); $('neu').select(); }
 }
 function fine() {
   const s = cur; $('match').textContent = ''; $('fine').hidden = !s.edit; if (!s.edit) return;
@@ -127,13 +154,17 @@ function fine() {
   $('match').style.color = s.an.fits[0].err > .22 ? '#b42318' : ''; $('match').textContent = s.an.fits[0].err > .22 ? '글꼴이 잘 맞지 않습니다. 위의 「지금 글자」가 이미지와 똑같은지 보고, 다르면 고친 뒤 다시 「바꾸기」를 누르세요.' : s.an.fits[0].err < .13 ? '원본과 거의 같은 글꼴을 찾았습니다.' : '똑같은 글꼴이 없어 가장 닮은 것으로 바꿨습니다. 글꼴을 바꿔 가며 맞춰 보세요.';
 }
 $('ed').onsubmit = async ev => {
-  ev.preventDefault(); const flat = v => v.replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/[\u2013\u2014]/g, '-').trim(); const s = cur, my = ticket, old = flat($('old').value), neu = flat($('neu').value);
+  ev.preventDefault(); const flat = v => v.replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/[\u2013\u2014]/g, '-').trim(); const s = cur, my = ticket, old = flat($('old').value); let neu = flat($('neu').value);
   if (!old) return say('지금 글자를 적어 주세요.');
   if (/[^\x20-\x7e]/.test(neu + old)) return say('영어와 숫자만 바꿀 수 있습니다. 한글은 아직 안 됩니다.');
-  say('글꼴을 맞추는 중입니다…'); await ready; await new Promise(r => setTimeout(r, 30)); if (s !== cur || my !== ticket) return say('');
+  say('글꼴을 맞추는 중입니다…');
   try {
-    if (!s.an || s.an.old !== old) { s.an = Engine.analyze(octx, s.box, old, org.width, org.height); s.edit = null; }
-    s.text = old;
+    if (!s.an || s.an.old !== old) { const an = await prep(s, old, old === s.text); if (s !== cur || my !== ticket) return say(''); s.an = an; s.edit = null; }
+    if (s.fix && s.an.old === s.fix[1] && old === s.fix[0]) { // 바로잡힌 낱말은 새 글자에도 반영
+      const A = s.fix[0].split(' '), B = s.fix[1].split(' '), N = neu.split(' '); if (A.length === B.length) neu = N.map(v => { const i = A.indexOf(v); return i < 0 ? v : B[i]; }).join(' ');
+      $('neu').value = neu; $('old').value = s.an.old;
+    }
+    s.text = s.an.old;
     if (!s.edit) {
       const mid = (s.box.x + s.box.w / 2) / c.width;
       s.edit = { fam: s.an.fits[0].fam, scale: 1, track: 0, dy: 0, color: s.an.color, align: Math.abs(mid - .5) < .03 ? 'center' : mid > .6 && /^[\d.,$€£\s%-]+$/.test(old) ? 'right' : 'left' };
@@ -143,7 +174,7 @@ $('ed').onsubmit = async ev => {
   } catch (e) { console.error(e); say(e.message); }
 };
 const tweak = f => { if (cur && cur.edit) { f(cur.edit); render(); fine(); } };
-$('font').onchange = e => tweak(q => { q.fam = e.target.value; const f = cur.an.fits.find(x => x.fam === q.fam); if (!f.done) { Object.assign(f, cur.an.refine(f, 8), { done: 1 }); } });
+$('font').onchange = async e => { const s = cur, v = e.target.value, f = s.an.fits.find(x => x.fam === v); if (!f.done) Object.assign(f, await s.an.refine(f, 6), { done: 1 }); if (cur === s) tweak(q => { q.fam = v; }); };
 $('scale').oninput = e => tweak(q => { q.scale = +e.target.value; });
 $('track').oninput = e => tweak(q => { q.track = +e.target.value; });
 $('color').oninput = e => tweak(q => { q.color = [1, 3, 5].map(i => parseInt(e.target.value.substr(i, 2), 16)); });
